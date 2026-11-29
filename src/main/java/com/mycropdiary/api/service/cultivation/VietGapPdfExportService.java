@@ -51,6 +51,11 @@ public class VietGapPdfExportService {
                     arialBdPath = "C:/Windows/Fonts/timesbd.ttf";
                     arialItPath = "C:/Windows/Fonts/timesi.ttf";
                 }
+                if (!new File(arialPath).exists()) {
+                    arialPath = "/usr/share/fonts/dejavu/DejaVuSans.ttf";
+                    arialBdPath = "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf";
+                    arialItPath = "/usr/share/fonts/dejavu/DejaVuSans-Oblique.ttf";
+                }
                 baseFont = BaseFont.createFont(arialPath, BaseFont.IDENTITY_H, BaseFont.EMBEDDED);
                 baseFontBold = BaseFont.createFont(arialBdPath, BaseFont.IDENTITY_H, BaseFont.EMBEDDED);
                 baseFontItalic = BaseFont.createFont(arialItPath, BaseFont.IDENTITY_H, BaseFont.EMBEDDED);
