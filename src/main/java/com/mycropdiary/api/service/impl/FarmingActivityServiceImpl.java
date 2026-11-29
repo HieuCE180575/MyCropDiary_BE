@@ -244,50 +244,7 @@ public class FarmingActivityServiceImpl implements FarmingActivityService {
         };
 
         Page<FarmingActivity> page = farmingActivityRepository.findAll(spec, pageable);
-        boolean noFilter = (keyword == null || keyword.trim().isEmpty())
-                && (activityType == null || activityType.trim().isEmpty())
-                && fromDate == null && toDate == null;
-        String status = cropSeason.getSeasonStatus();
-        boolean openSeason = status == null || (!"completed".equalsIgnoreCase(status)
-                && !"cancelled".equalsIgnoreCase(status)
-                && !"archived".equalsIgnoreCase(status));
-        if (page.isEmpty() && noFilter && openSeason && cropSeason.getFarm() != null) {
-            Block defaultBlock = cropSeason.getPlot();
-            if (defaultBlock == null && cropSeasonBlockRepository != null) {
-                List<CropSeasonBlock> assigned = cropSeasonBlockRepository.findByCropSeasonIdWithDetails(cropSeason.getId());
-                if (!assigned.isEmpty()) {
-                    defaultBlock = assigned.get(0).getBlock();
-                }
-            }
-            List<FarmingActivity> defaults = List.of(
-                    buildDefaultActivity(cropSeason, defaultBlock, member, "Làm đất", "Làm đất & xử lý giá thể đầu vụ", "Vệ sinh đồng ruộng, kiểm tra pH đất và xử lý giá thể chuẩn VietGAP."),
-                    buildDefaultActivity(cropSeason, defaultBlock, member, "Gieo cấy", "Gieo hạt / xuống giống mùa vụ", "Xuống giống theo mật độ khuyến cáo và kiểm tra tỷ lệ nảy mầm."),
-                    buildDefaultActivity(cropSeason, defaultBlock, member, "Bón phân", "Bón phân & bổ sung dinh dưỡng định kỳ", "Cung cấp dinh dưỡng hữu cơ vi sinh và khoáng đa trung vi lượng cho cây trồng."),
-                    buildDefaultActivity(cropSeason, defaultBlock, member, "Tưới nước", "Tưới nước & duy trì độ ẩm", "Tưới tiêu kiểm soát độ ẩm đất và EC/pH nguồn nước tưới."),
-                    buildDefaultActivity(cropSeason, defaultBlock, member, "Phun thuốc", "Phòng trừ sâu bệnh bằng chế phẩm sinh học", "Phun chế phẩm sinh học phòng ngừa sâu bệnh hại và tuân thủ thời gian cách ly PHI.")
-            );
-            List<FarmingActivity> savedDefaults = farmingActivityRepository.saveAll(defaults);
-            if (savedDefaults != null && !savedDefaults.isEmpty()) {
-                page = farmingActivityRepository.findAll(spec, pageable);
-            }
-        }
         return PageResp.map(page, act -> mapToSummaryResponse(act, member));
-    }
-
-    private FarmingActivity buildDefaultActivity(CropSeason cropSeason, Block block, FarmMember member, String type, String name, String desc) {
-        FarmingActivity act = new FarmingActivity();
-        act.setFarm(cropSeason.getFarm());
-        act.setCropSeason(cropSeason);
-        act.setBlock(block);
-        if (block != null && block.getZone() != null) {
-            act.setZone(block.getZone());
-        }
-        act.setCreatedBy(member != null ? member.getUser() : null);
-        act.setActivityType(type);
-        act.setActivityName(name);
-        act.setStartedAt(LocalDateTime.now());
-        act.setDescription(desc);
-        return act;
     }
 
     @Override
@@ -372,6 +329,30 @@ public class FarmingActivityServiceImpl implements FarmingActivityService {
                 .toList();
 
         return mapToResponse(activity, workerResponses, member);
+    }
+
+    @Override
+    @Transactional
+    public void deleteActivity(Integer currentUserId, Integer activityId) {
+        FarmingActivity activity = farmingActivityRepository.findById(activityId)
+                .orElseThrow(() -> new ResourceNotFoundException("Nhật ký canh tác không tồn tại."));
+
+        CropSeason cropSeason = activity.getCropSeason();
+        validateAndGetActiveMember(currentUserId, cropSeason);
+
+        if (cropSeason != null && ("completed".equalsIgnoreCase(cropSeason.getSeasonStatus())
+                || "cancelled".equalsIgnoreCase(cropSeason.getSeasonStatus()))) {
+            throw new BadRequestException("Không thể xóa nhật ký canh tác của mùa vụ đã hoàn thành hoặc đã bị hủy.");
+        }
+
+        LocalDateTime startedAt = activity.getStartedAt();
+        if (startedAt == null || !startedAt.isAfter(LocalDateTime.now())) {
+            throw new BadRequestException("Chỉ có thể xóa hoạt động canh tác chưa bắt đầu.");
+        }
+
+        activityWorkerRepository.deleteByFarmingActivityId(activityId);
+        activityWorkerRepository.flush();
+        farmingActivityRepository.delete(activity);
     }
 
     private final FarmingActivityMapper farmingActivityMapper = new FarmingActivityMapper();

@@ -143,11 +143,7 @@ public class InputPurchaseServiceImpl implements InputPurchaseService {
         List<InputPurchaseItem> savedItems = new ArrayList<>();
 
         for (PurchaseItemReqDTO itemReq : request.items()) {
-            Material material = materialRepository.findById(itemReq.materialId())
-                    .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy vật tư ID: " + itemReq.materialId()));
-            if (!material.getFarm().getId().equals(farmId)) {
-                throw new BadRequestException("Vật tư '" + material.getMaterialName() + "' không thuộc nông trại này.");
-            }
+            Material material = resolveOrCreateMaterial(farm, itemReq);
 
             InputPurchaseItem item = new InputPurchaseItem(
                     savedPurchase,
@@ -317,6 +313,23 @@ public class InputPurchaseServiceImpl implements InputPurchaseService {
         List<PurchaseItemRespDTO> items = inputPurchaseItemRepository.findByInputPurchaseIdWithMaterial(updated.getId())
                 .stream().map(PurchaseItemRespDTO::fromEntity).toList();
         return InputPurchaseRespDTO.fromEntity(updated, items);
+    }
+
+    private Material resolveOrCreateMaterial(Farm farm, PurchaseItemReqDTO itemReq) {
+        if (itemReq.materialId() != null && itemReq.materialId() > 0) {
+            Material material = materialRepository.findById(itemReq.materialId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy vật tư ID: " + itemReq.materialId()));
+            if (!material.getFarm().getId().equals(farm.getId())) {
+                throw new BadRequestException("Vật tư '" + material.getMaterialName() + "' không thuộc nông trại này.");
+            }
+            return material;
+        }
+        String typedName = itemReq.materialName() != null ? itemReq.materialName().trim() : "";
+        if (!typedName.isEmpty()) {
+            return materialRepository.findByFarmIdAndMaterialNameIgnoreCase(farm.getId(), typedName)
+                    .orElseGet(() -> materialRepository.save(new Material(farm, typedName, "Vật tư nông nghiệp", "kg")));
+        }
+        throw new BadRequestException("Vui lòng chọn vật tư hoặc nhập tên vật tư mới.");
     }
 }
 

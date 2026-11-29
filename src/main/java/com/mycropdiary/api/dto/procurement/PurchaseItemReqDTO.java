@@ -3,14 +3,18 @@ package com.mycropdiary.api.dto.procurement;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
 
 @Schema(description = "Mặt hàng vật tư trong phiếu mua (Purchase Item)")
 public record PurchaseItemReqDTO(
-        @Schema(description = "ID của vật tư", example = "1")
-        @NotNull(message = "Mã vật tư (materialId) không được để trống")
+        @Schema(description = "ID của vật tư (bắt buộc nếu không nhập materialName)", example = "1")
         Integer materialId,
+
+        @Schema(description = "Tên vật tư mới (dùng khi nhập trực tiếp vật tư chưa có trong danh mục)", example = "Phân bón NPK 16-16-8")
+        @Size(max = 160, message = "Tên vật tư tối đa 160 ký tự")
+        String materialName,
 
         @Schema(description = "Số lượng mua", example = "300.0")
         @NotNull(message = "Số lượng không được để trống")
@@ -25,5 +29,8 @@ public record PurchaseItemReqDTO(
         @Schema(description = "ID kho lưu trữ (tùy chọn)", example = "1")
         Integer warehouseId
 ) {
+    public PurchaseItemReqDTO(Integer materialId, BigDecimal quantity, BigDecimal unitCost, Integer warehouseId) {
+        this(materialId, null, quantity, unitCost, warehouseId);
+    }
 }
 

@@ -73,5 +73,10 @@ public interface FarmingActivityService {
      * @return Chi tiết nhật ký sau khi cập nhật
      */
     FarmingActivityRespDTO updateActivity(Integer currentUserId, Integer activityId, UpdateFarmingActivityReqDTO request);
+
+    /**
+     * Xóa nhật ký canh tác khi hoạt động chưa bắt đầu (startedAt > hiện tại).
+     */
+    void deleteActivity(Integer currentUserId, Integer activityId);
 }
 

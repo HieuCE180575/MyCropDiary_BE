@@ -63,6 +63,7 @@ public class FarmTaskServiceImpl implements FarmTaskService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public PageResp<FarmTaskRespDTO> getFarmTasks(
             Integer userId,
             Integer farmId,
@@ -74,16 +75,6 @@ public class FarmTaskServiceImpl implements FarmTaskService {
             Pageable pageable) {
 
         farmAccessGuard.requireFarmMember(userId, farmId);
-
-        // Auto-seed default tasks if farm has 0 tasks
-        boolean noFilter = cropSeasonId == null && zoneId == null
-                && (status == null || status.isBlank() || "all".equalsIgnoreCase(status.trim()))
-                && (priority == null || priority.isBlank() || "all".equalsIgnoreCase(priority.trim()))
-                && (keyword == null || keyword.isBlank());
-
-        if (!farmTaskRepository.existsByFarmId(farmId) && noFilter) {
-            seedDefaultTasksForFarm(userId, farmId);
-        }
 
         Specification<FarmTask> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
@@ -275,55 +266,6 @@ public class FarmTaskServiceImpl implements FarmTaskService {
         taskAssignmentRepository.deleteByFarmTaskId(taskId);
         taskAssignmentRepository.flush();
         farmTaskRepository.delete(task);
-    }
-
-    private void seedDefaultTasksForFarm(Integer userId, Integer farmId) {
-        Optional<Farm> farmOpt = farmRepository.findById(farmId);
-        if (farmOpt.isEmpty()) return;
-        Farm farm = farmOpt.get();
-        User creator = userRepository.findById(userId).orElse(null);
-
-        List<FarmWorker> workers = farmWorkerRepository.findByFarmId(farmId);
-        LocalDateTime now = LocalDateTime.now().withNano(0);
-
-        List<FarmTask> defaultTasks = List.of(
-                buildTemplateTask(farm, creator, "Pha chế dịch dinh dưỡng và kiểm tra hệ thống tưới nhỏ giọt",
-                        "Đo EC và pH bồn chứa dinh dưỡng trước khi bật bơm tự động", "Tưới tiêu & Dinh dưỡng", "high", "planned",
-                        now, now.plusDays(1)),
-                buildTemplateTask(farm, creator, "Phun chế phẩm vi sinh ngừa bọ trĩ luống A2-A4",
-                        "Dùng Neem Oil nồng độ 0.2%, phun lúc chiều râm mát", "Bảo vệ thực vật", "urgent", "in_progress",
-                        now, now.plusDays(2)),
-                buildTemplateTask(farm, creator, "Cắt tỉa nhánh phụ và cố định dây leo giàn dưa",
-                        "Giữ lại 1 nhánh chính và tỉa bỏ các chồi nách dưới mắt lá số 5", "Chăm sóc sinh trưởng", "normal", "in_progress",
-                        now, now.plusDays(3)),
-                buildTemplateTask(farm, creator, "Lấy mẫu đất và nước tưới gửi xét nghiệm định kỳ VietGAP",
-                        "Lấy mẫu ngẫu nhiên tại 5 điểm giao dịch, gửi trung tâm kiểm nghiệm Vinacert", "Tuân thủ VietGAP", "high", "completed",
-                        now.minusDays(3), now.minusDays(1))
-        );
-
-        for (int i = 0; i < defaultTasks.size(); i++) {
-            FarmTask saved = farmTaskRepository.save(defaultTasks.get(i));
-            if (!workers.isEmpty()) {
-                FarmWorker w = workers.get(i % workers.size());
-                TaskAssignment assignment = new TaskAssignment(saved, w, creator, "assigned");
-                taskAssignmentRepository.save(assignment);
-                saved.addAssignment(assignment);
-            }
-        }
-    }
-
-    private FarmTask buildTemplateTask(Farm farm, User creator, String name, String desc, String type, String priority, String status, LocalDateTime startsAt, LocalDateTime dueAt) {
-        FarmTask task = new FarmTask();
-        task.setFarm(farm);
-        task.setCreatedBy(creator);
-        task.setTaskName(name);
-        task.setDescription(desc);
-        task.setTaskType(type);
-        task.setPriority(priority);
-        task.setStatus(status);
-        task.setStartsAt(startsAt);
-        task.setDueAt(dueAt);
-        return task;
     }
 
     private String normalizePriority(String priority) {

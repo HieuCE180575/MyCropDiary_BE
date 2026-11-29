@@ -111,5 +111,13 @@ public class FarmingActivityController {
         FarmingActivityRespDTO response = farmingActivityService.getActivityDetail(currentUserId, activityId);
         return ApiResp.ok("Chi tiết nhật ký canh tác.", response);
     }
+
+    @Operation(summary = "Xóa nhật ký canh tác chưa bắt đầu", description = "Chỉ cho phép xóa hoạt động canh tác có thời gian bắt đầu ở tương lai (chưa diễn ra).")
+    @DeleteMapping("/{activityId}")
+    public ApiResp<Void> deleteActivity(@PathVariable Integer activityId) {
+        Integer currentUserId = securityUtils.getCurrentUserId();
+        farmingActivityService.deleteActivity(currentUserId, activityId);
+        return ApiResp.ok("Đã xóa hoạt động canh tác thành công.", null);
+    }
 }
 

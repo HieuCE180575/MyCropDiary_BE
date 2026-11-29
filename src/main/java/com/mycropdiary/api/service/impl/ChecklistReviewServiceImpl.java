@@ -6,6 +6,8 @@ import com.mycropdiary.api.entity.Farm;
 import com.mycropdiary.api.entity.FarmMember;
 import com.mycropdiary.api.entity.SoilAssessment;
 import com.mycropdiary.api.entity.WaterAssessment;
+import com.mycropdiary.api.entity.compliance.EquipmentMaintenanceLog;
+import com.mycropdiary.api.entity.compliance.HazardousWasteLog;
 import com.mycropdiary.api.entity.cultivation.*;
 import com.mycropdiary.api.exception.BadRequestException;
 import com.mycropdiary.api.exception.ResourceNotFoundException;
@@ -14,6 +16,8 @@ import com.mycropdiary.api.repository.FarmMemberRepository;
 import com.mycropdiary.api.repository.FarmRepository;
 import com.mycropdiary.api.repository.SoilAssessmentRepository;
 import com.mycropdiary.api.repository.WaterAssessmentRepository;
+import com.mycropdiary.api.repository.compliance.EquipmentMaintenanceLogRepository;
+import com.mycropdiary.api.repository.compliance.HazardousWasteLogRepository;
 import com.mycropdiary.api.repository.cultivation.*;
 import com.mycropdiary.api.service.cultivation.ChecklistReviewService;
 import com.mycropdiary.api.service.cultivation.VietGapPdfExportService;
@@ -52,6 +56,12 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
     private final MaterialUsageRepository materialUsageRepository;
     private final VietGapPdfExportService pdfExportService;
     private final FarmAccessGuard accessGuard;
+
+    @Autowired(required = false)
+    private HazardousWasteLogRepository hazardousWasteLogRepository;
+
+    @Autowired(required = false)
+    private EquipmentMaintenanceLogRepository equipmentMaintenanceLogRepository;
 
     @Autowired
     public ChecklistReviewServiceImpl(ChecklistRuleRepository checklistRuleRepository,
@@ -562,6 +572,26 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
                 }
             }
 
+            case "VG-CS-03" -> {
+                // Thiết bị, dụng cụ sản xuất/sơ chế được vệ sinh định kỳ
+                if (equipmentMaintenanceLogRepository != null) {
+                    List<EquipmentMaintenanceLog> logs = equipmentMaintenanceLogRepository.findByFarmIdOrderByActionDateDescIdDesc(farmId);
+                    if (logs != null && !logs.isEmpty()) {
+                        EquipmentMaintenanceLog latest = logs.get(0);
+                        boolean safe = !Boolean.FALSE.equals(latest.getIsSafeForUse());
+                        result.setResultStatus(safe ? "pass" : "fail");
+                        result.setIsAutoEvaluated(true);
+                        result.setNotes(safe
+                                ? String.format("ĐẠT CHUẨN: Đã ghi nhận %d lượt vệ sinh/bảo dưỡng thiết bị (gần nhất: '%s' ngày %s, đạt chuẩn an toàn).",
+                                        logs.size(), latest.getEquipmentName(), latest.getActionDate())
+                                : String.format("CHƯA ĐẠT: Thiết bị '%s' (ngày %s) đang đánh dấu chưa đạt chuẩn an toàn sau bảo dưỡng.",
+                                        latest.getEquipmentName(), latest.getActionDate()));
+                        result.setEvidenceReferenceType("EQUIPMENT_MAINTENANCE");
+                        result.setEvidenceReferenceId(latest.getId());
+                    }
+                }
+            }
+
             case "VG-CS-04" -> {
                 // Sơ đồ vùng sản xuất được cập nhật
                 Farm farm = farmRepository.findById(farmId).orElse(null);
@@ -674,6 +704,50 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
                                 sprayActivities.size()));
                         result.setEvidenceReferenceType("FARMING_ACTIVITY");
                         result.setEvidenceReferenceId(sprayActivities.get(0).getId());
+                    }
+                }
+            }
+
+            case "VG-TV-04" -> {
+                // Thu gom, xử lý vỏ bao bì thuốc đúng quy định
+                if (hazardousWasteLogRepository != null) {
+                    List<HazardousWasteLog> wasteLogs = hazardousWasteLogRepository.findByFarmIdOrderByCollectionDateDescIdDesc(farmId);
+                    if (wasteLogs != null && !wasteLogs.isEmpty()) {
+                        HazardousWasteLog latest = wasteLogs.get(0);
+                        result.setResultStatus("pass");
+                        result.setIsAutoEvaluated(true);
+                        String methodInfo = "transfer_contractor".equalsIgnoreCase(latest.getDisposalMethod()) && latest.getContractorName() != null
+                                ? "đã bàn giao " + latest.getContractorName()
+                                : "lưu trữ/xử lý đúng quy định VietGAP";
+                        result.setNotes(String.format("ĐẠT CHUẨN: Đã ghi nhận %d lượt thu gom vỏ bao bì & rác thải nguy hại (gần nhất ngày %s: %s).",
+                                wasteLogs.size(), latest.getCollectionDate(), methodInfo));
+                        result.setEvidenceReferenceType("HAZARDOUS_WASTE");
+                        result.setEvidenceReferenceId(latest.getId());
+                    }
+                }
+            }
+
+            case "VG-AT-04" -> {
+                // Có thu gom, xử lý rác thải, nước thải đúng quy định
+                List<HazardousWasteLog> wasteLogs = hazardousWasteLogRepository != null
+                        ? hazardousWasteLogRepository.findByFarmIdOrderByCollectionDateDescIdDesc(farmId)
+                        : List.of();
+                List<EquipmentMaintenanceLog> maintLogs = equipmentMaintenanceLogRepository != null
+                        ? equipmentMaintenanceLogRepository.findByFarmIdOrderByActionDateDescIdDesc(farmId)
+                        : List.of();
+                if ((wasteLogs != null && !wasteLogs.isEmpty()) || (maintLogs != null && !maintLogs.isEmpty())) {
+                    int wasteCount = wasteLogs != null ? wasteLogs.size() : 0;
+                    int maintCount = maintLogs != null ? maintLogs.size() : 0;
+                    result.setResultStatus("pass");
+                    result.setIsAutoEvaluated(true);
+                    result.setNotes(String.format("ĐẠT CHUẨN: Hệ thống ghi nhận %d hồ sơ thu gom rác thải nguy hại và %d lượt vệ sinh thiết bị có xử lý nước súc rửa đúng quy định.",
+                            wasteCount, maintCount));
+                    if (wasteCount > 0) {
+                        result.setEvidenceReferenceType("HAZARDOUS_WASTE");
+                        result.setEvidenceReferenceId(wasteLogs.get(0).getId());
+                    } else {
+                        result.setEvidenceReferenceType("EQUIPMENT_MAINTENANCE");
+                        result.setEvidenceReferenceId(maintLogs.get(0).getId());
                     }
                 }
             }
