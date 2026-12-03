@@ -10,6 +10,7 @@ import org.springframework.stereotype.Component;
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.util.Date;
+import java.util.UUID;
 
 @Component
 public class JwtTokenProvider {
@@ -42,7 +43,10 @@ public class JwtTokenProvider {
 
     public String generateRefreshToken(Integer userId) {
         Date now = new Date();
+        // [AI_CHANGE] Root cause (DF-030): JWT iat/exp has 1-second granularity; rapid/concurrent logins within the same second generated identical refresh tokens, violating UNIQUE AccountToken.token_hash.
+        // [AI_CHANGE] Mechanism: Include RFC 7519 unique jti (UUID) claim so every issued refresh token has a unique SHA-256 hash.
         return Jwts.builder()
+                .id(UUID.randomUUID().toString())
                 .subject(userId.toString())
                 .claim("type", "refresh")
                 .issuedAt(now)
