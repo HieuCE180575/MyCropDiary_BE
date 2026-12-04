@@ -19,14 +19,35 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * Lớp triển khai nghiệp vụ quản lý bộ tiêu chí đánh giá VietGAP ({@link AssessmentCriterion}) cho từng trang trại.
+ * <p>
+ * Hỗ trợ các chức năng:
+ * <ul>
+ *     <li>Tra cứu danh sách và chi tiết tiêu chí đánh giá (có lọc theo trạng thái hoạt động và từ khóa).</li>
+ *     <li>Tạo mới, cập nhật và xóa tiêu chí đánh giá (chỉ chủ trang trại có quyền thực hiện).</li>
+ *     <li>Nhập nhanh bộ 10 tiêu chí mẫu theo tiêu chuẩn TCVN 11892-1:2017.</li>
+ *     <li>Ghép và tách nội dung mô tả với phương pháp đánh giá theo định dạng chuẩn trong trường {@code description}.</li>
+ * </ul>
+ */
 @Service
 @Transactional
 public class VietGapCriterionServiceImpl implements VietGapCriterionService {
 
+    /** Repository thao tác với bảng tiêu chí đánh giá ({@link AssessmentCriterion}). */
     private final AssessmentCriterionRepository criterionRepository;
+    /** Repository truy vấn thông tin trang trại ({@link Farm}). */
     private final FarmRepository farmRepository;
+    /** Thành phần kiểm tra quyền truy cập và quyền chủ sở hữu trang trại. */
     private final FarmAccessGuard accessGuard;
 
+    /**
+     * Khởi tạo {@link VietGapCriterionServiceImpl} với các dependency cần thiết.
+     *
+     * @param criterionRepository repository quản lý tiêu chí đánh giá
+     * @param farmRepository      repository quản lý trang trại
+     * @param accessGuard         bộ kiểm tra phân quyền trang trại
+     */
     public VietGapCriterionServiceImpl(
             AssessmentCriterionRepository criterionRepository,
             FarmRepository farmRepository,
@@ -36,11 +57,22 @@ public class VietGapCriterionServiceImpl implements VietGapCriterionService {
         this.accessGuard = accessGuard;
     }
 
+    /**
+     * Lấy danh sách tiêu chí đánh giá VietGAP của trang trại, hỗ trợ lọc theo trạng thái hoạt động và từ khóa tìm kiếm.
+     *
+     * @param currentUserId ID người dùng hiện tại đang thực hiện truy vấn
+     * @param farmId        ID trang trại cần lấy danh sách tiêu chí
+     * @param isActiveOnly  nếu {@code true}, chỉ lấy các tiêu chí đang kích hoạt; ngược lại lấy toàn bộ
+     * @param keyword       từ khóa tìm kiếm không phân biệt hoa thường theo tên hoặc mô tả tiêu chí (có thể {@code null})
+     * @return danh sách {@link VietGapCriterionRespDTO} đã được chuyển đổi
+     */
     @Override
     @Transactional(readOnly = true)
     public List<VietGapCriterionRespDTO> getCriterionList(Integer currentUserId, Integer farmId, Boolean isActiveOnly, String keyword) {
+        // Bước 1: Kiểm tra người dùng có quyền truy cập vào trang trại hay không
         accessGuard.requireFarmAccess(currentUserId, farmId);
 
+        // Bước 2: Truy vấn danh sách tiêu chí theo cờ isActiveOnly, sắp xếp theo tên tăng dần
         List<AssessmentCriterion> list;
         if (Boolean.TRUE.equals(isActiveOnly)) {
             list = criterionRepository.findByFarmIdAndIsActiveOrderByCriterionNameAsc(farmId, true);
@@ -48,6 +80,7 @@ public class VietGapCriterionServiceImpl implements VietGapCriterionService {
             list = criterionRepository.findByFarmIdOrderByCriterionNameAsc(farmId);
         }
 
+        // Bước 3: Nếu có từ khóa, lọc trong bộ nhớ theo tên tiêu chí hoặc phần mô tả
         if (keyword != null && !keyword.trim().isEmpty()) {
             String lower = keyword.trim().toLowerCase();
             list = list.stream().filter(c ->
@@ -56,48 +89,86 @@ public class VietGapCriterionServiceImpl implements VietGapCriterionService {
             ).toList();
         }
 
+        // Bước 4: Ánh xạ danh sách entity sang DTO trả về
         return list.stream().map(this::toResponse).toList();
     }
 
+    /**
+     * Lấy thông tin chi tiết của một tiêu chí đánh giá VietGAP theo ID.
+     *
+     * @param currentUserId ID người dùng hiện tại
+     * @param criterionId   ID tiêu chí cần xem chi tiết
+     * @return thông tin chi tiết tiêu chí dưới dạng {@link VietGapCriterionRespDTO}
+     * @throws ResourceNotFoundException nếu không tìm thấy tiêu chí theo ID
+     */
     @Override
     @Transactional(readOnly = true)
     public VietGapCriterionRespDTO getCriterionDetails(Integer currentUserId, Integer criterionId) {
+        // Tìm tiêu chí theo ID, ném ngoại lệ nếu không tồn tại
         AssessmentCriterion criterion = criterionRepository.findById(criterionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Tiêu chuẩn đánh giá không tồn tại"));
 
+        // Kiểm tra quyền truy cập vào trang trại sở hữu tiêu chí
         accessGuard.requireFarmAccess(currentUserId, criterion.getFarm().getId());
         return toResponse(criterion);
     }
 
+    /**
+     * Tạo mới một tiêu chí đánh giá VietGAP cho trang trại (chỉ dành cho chủ trang trại).
+     *
+     * @param currentUserId ID người dùng hiện tại (phải là chủ trang trại)
+     * @param farmId        ID trang trại
+     * @param request       dữ liệu tạo tiêu chí mới (tên, mô tả, phương pháp đánh giá, điểm tối đa, trạng thái)
+     * @return tiêu chí vừa được lưu dưới dạng {@link VietGapCriterionRespDTO}
+     * @throws ResourceNotFoundException nếu trang trại không tồn tại
+     * @throws BadRequestException       nếu tên tiêu chí đã tồn tại trong trang trại
+     */
     @Override
     public VietGapCriterionRespDTO createCriterion(Integer currentUserId, Integer farmId, CreateVietGapCriterionReqDTO request) {
+        // Bước 1: Chỉ chủ trang trại mới được phép thêm tiêu chí đánh giá mới
         accessGuard.requireFarmOwner(currentUserId, farmId);
 
+        // Bước 2: Kiểm tra sự tồn tại của trang trại
         Farm farm = farmRepository.findById(farmId)
                 .orElseThrow(() -> new ResourceNotFoundException("Trang trại không tồn tại"));
 
+        // Bước 3: Chuẩn hóa tên tiêu chí và kiểm tra trùng lặp trong phạm vi trang trại
         String name = request.criterionName().trim();
         if (criterionRepository.existsByFarmIdAndCriterionName(farmId, name)) {
             throw new BadRequestException("Tiêu chuẩn đánh giá '" + name + "' đã tồn tại trong trang trại");
         }
 
+        // Bước 4: Gộp mô tả và phương pháp đánh giá, áp dụng giá trị mặc định cho điểm tối đa (100.00) và trạng thái kích hoạt (true)
         String fullDescription = combineDescriptionAndMethod(request.description(), request.evaluationMethod());
         BigDecimal maxScore = request.maxScore() != null ? request.maxScore() : new BigDecimal("100.00");
         boolean isActive = request.isActive() != null ? request.isActive() : true;
 
+        // Bước 5: Khởi tạo entity, lưu vào cơ sở dữ liệu và trả về DTO
         AssessmentCriterion criterion = new AssessmentCriterion(farm, name, fullDescription, maxScore, isActive);
         AssessmentCriterion saved = criterionRepository.save(criterion);
 
         return toResponse(saved);
     }
 
+    /**
+     * Nhập tự động bộ 10 tiêu chí mẫu theo tiêu chuẩn Việt Nam TCVN 11892-1:2017 vào trang trại.
+     * <p>
+     * Các tiêu chí đã tồn tại (trùng tên trong cùng trang trại) sẽ tự động được bỏ qua để tránh trùng lặp dữ liệu.
+     *
+     * @param currentUserId ID người dùng hiện tại (phải là chủ trang trại)
+     * @param farmId        ID trang trại cần nhập bộ tiêu chí chuẩn
+     * @return danh sách các tiêu chí mới được thêm thành công
+     * @throws ResourceNotFoundException nếu trang trại không tồn tại
+     */
     @Override
     public List<VietGapCriterionRespDTO> importTcvnStandardCriteria(Integer currentUserId, Integer farmId) {
+        // Bước 1: Xác thực quyền chủ trang trại và kiểm tra trang trại tồn tại
         accessGuard.requireFarmOwner(currentUserId, farmId);
 
         Farm farm = farmRepository.findById(farmId)
                 .orElseThrow(() -> new ResourceNotFoundException("Trang trại không tồn tại"));
 
+        // Bước 2: Khởi tạo danh sách 10 tiêu chí cốt lõi theo chuẩn VietGAP TCVN 11892-1:2017
         List<StandardCriterionDef> defaults = List.of(
                 new StandardCriterionDef(
                         "TCVN 11892-1:2017: Đánh giá vị trí và mối nguy khu vực sản xuất",
@@ -151,6 +222,7 @@ public class VietGapCriterionServiceImpl implements VietGapCriterionService {
                 )
         );
 
+        // Bước 3: Duyệt từng tiêu chí mẫu, chỉ lưu những tiêu chí chưa tồn tại trong trang trại
         List<AssessmentCriterion> savedList = new ArrayList<>();
         for (StandardCriterionDef def : defaults) {
             if (!criterionRepository.existsByFarmIdAndCriterionName(farmId, def.title())) {
@@ -160,16 +232,29 @@ public class VietGapCriterionServiceImpl implements VietGapCriterionService {
             }
         }
 
+        // Bước 4: Trả về danh sách các tiêu chí mới được thêm
         return savedList.stream().map(this::toResponse).toList();
     }
 
+    /**
+     * Cập nhật thông tin một tiêu chí đánh giá VietGAP hiện có (chỉ cập nhật các trường không {@code null}).
+     *
+     * @param currentUserId ID người dùng hiện tại (phải là chủ trang trại)
+     * @param criterionId   ID tiêu chí cần cập nhật
+     * @param request       dữ liệu cập nhật (tên, mô tả, phương pháp đánh giá, điểm tối đa, trạng thái)
+     * @return tiêu chí sau khi cập nhật dưới dạng {@link VietGapCriterionRespDTO}
+     * @throws ResourceNotFoundException nếu tiêu chí không tồn tại
+     * @throws BadRequestException       nếu tên mới bị trùng với tiêu chí khác trong cùng trang trại
+     */
     @Override
     public VietGapCriterionRespDTO updateCriterion(Integer currentUserId, Integer criterionId, UpdateVietGapCriterionReqDTO request) {
+        // Bước 1: Tìm tiêu chí và kiểm tra quyền chủ sở hữu trang trại
         AssessmentCriterion criterion = criterionRepository.findById(criterionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Tiêu chuẩn đánh giá không tồn tại"));
 
         accessGuard.requireFarmOwner(currentUserId, criterion.getFarm().getId());
 
+        // Bước 2: Cập nhật tên tiêu chí nếu có thay đổi và đảm bảo không trùng tên trong trang trại
         if (request.criterionName() != null && !request.criterionName().trim().isEmpty()) {
             String newName = request.criterionName().trim();
             if (!newName.equalsIgnoreCase(criterion.getCriterionName()) &&
@@ -179,6 +264,7 @@ public class VietGapCriterionServiceImpl implements VietGapCriterionService {
             criterion.setCriterionName(newName);
         }
 
+        // Bước 3: Cập nhật mô tả hoặc phương pháp đánh giá (giữ nguyên phần còn lại nếu chỉ truyền 1 trong 2)
         if (request.description() != null || request.evaluationMethod() != null) {
             String updatedDesc = combineDescriptionAndMethod(
                     request.description() != null ? request.description() : extractBaseDescription(criterion.getDescription()),
@@ -187,27 +273,46 @@ public class VietGapCriterionServiceImpl implements VietGapCriterionService {
             criterion.setDescription(updatedDesc);
         }
 
+        // Bước 4: Cập nhật điểm tối đa nếu được cung cấp
         if (request.maxScore() != null) {
             criterion.setMaxScore(request.maxScore());
         }
 
+        // Bước 5: Cập nhật trạng thái kích hoạt nếu được cung cấp
         if (request.isActive() != null) {
             criterion.setIsActive(request.isActive());
         }
 
+        // Bước 6: Lưu thay đổi và trả về DTO
         AssessmentCriterion saved = criterionRepository.save(criterion);
         return toResponse(saved);
     }
 
+    /**
+     * Xóa một tiêu chí đánh giá VietGAP khỏi trang trại (chỉ dành cho chủ trang trại).
+     *
+     * @param currentUserId ID người dùng hiện tại (phải là chủ trang trại)
+     * @param criterionId   ID tiêu chí cần xóa
+     * @throws ResourceNotFoundException nếu tiêu chí không tồn tại
+     */
     @Override
     public void deleteCriterion(Integer currentUserId, Integer criterionId) {
+        // Tìm tiêu chí theo ID
         AssessmentCriterion criterion = criterionRepository.findById(criterionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Tiêu chuẩn đánh giá không tồn tại"));
 
+        // Chỉ chủ trang trại mới có quyền xóa tiêu chí
         accessGuard.requireFarmOwner(currentUserId, criterion.getFarm().getId());
         criterionRepository.delete(criterion);
     }
 
+    /**
+     * Gộp nội dung mô tả cơ bản và phương pháp đánh giá thành một chuỗi duy nhất để lưu vào cột {@code description}.
+     *
+     * @param desc   mô tả chi tiết tiêu chí
+     * @param method phương pháp đánh giá
+     * @return chuỗi đã gộp theo định dạng {@code "<desc>\n[Phương pháp đánh giá]: <method>"}, hoặc {@code null} nếu cả hai đều rỗng
+     */
     private String combineDescriptionAndMethod(String desc, String method) {
         StringBuilder sb = new StringBuilder();
         if (desc != null && !desc.trim().isEmpty()) {
@@ -221,26 +326,53 @@ public class VietGapCriterionServiceImpl implements VietGapCriterionService {
         return sb.length() > 0 ? sb.toString() : null;
     }
 
+    /**
+     * Tách lấy phần mô tả cơ bản (phần đứng trước nhãn {@code [Phương pháp đánh giá]:}) từ chuỗi mô tả đầy đủ.
+     *
+     * @param full chuỗi mô tả đầy đủ được lưu trong cơ sở dữ liệu
+     * @return phần mô tả cơ bản, hoặc {@code null} nếu đầu vào là {@code null}
+     */
     private String extractBaseDescription(String full) {
         if (full == null) return null;
         int idx = full.indexOf("[Phương pháp đánh giá]:");
         return idx >= 0 ? full.substring(0, idx).trim() : full.trim();
     }
 
+    /**
+     * Tách lấy phần phương pháp đánh giá (phần đứng sau nhãn {@code [Phương pháp đánh giá]:}) từ chuỗi mô tả đầy đủ.
+     *
+     * @param full chuỗi mô tả đầy đủ được lưu trong cơ sở dữ liệu
+     * @return nội dung phương pháp đánh giá, hoặc {@code null} nếu không tồn tại nhãn phân tách
+     */
     private String extractEvaluationMethod(String full) {
         if (full == null) return null;
         int idx = full.indexOf("[Phương pháp đánh giá]:");
         return idx >= 0 ? full.substring(idx + "[Phương pháp đánh giá]:".length()).trim() : null;
     }
 
+    /** Mapper chuyển đổi entity {@link AssessmentCriterion} sang DTO phản hồi {@link VietGapCriterionRespDTO}. */
     private final VietGapCriterionMapper vietGapCriterionMapper = new VietGapCriterionMapper();
 
+    /**
+     * Chuyển đổi một entity {@link AssessmentCriterion} sang {@link VietGapCriterionRespDTO},
+     * đồng thời tách riêng phần mô tả cơ bản và phương pháp đánh giá.
+     *
+     * @param c entity tiêu chí đánh giá
+     * @return DTO phản hồi tương ứng
+     */
     private VietGapCriterionRespDTO toResponse(AssessmentCriterion c) {
         String baseDesc = extractBaseDescription(c.getDescription());
         String method = extractEvaluationMethod(c.getDescription());
         return vietGapCriterionMapper.toVietGapCriterionResponse(c, baseDesc, method);
     }
 
+    /**
+     * Bản ghi nội bộ lưu định nghĩa của một tiêu chí chuẩn TCVN 11892-1:2017 dùng khi nhập mẫu.
+     *
+     * @param title  tên tiêu chí chuẩn
+     * @param desc   mô tả yêu cầu của tiêu chí
+     * @param method phương pháp kiểm tra, đánh giá tiêu chí
+     */
     private record StandardCriterionDef(String title, String desc, String method) {
     }
 }

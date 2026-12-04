@@ -34,18 +34,41 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Service implementation cho nghiệp vụ quản lý bản ghi thu hoạch (UC-26).
+ * Dịch vụ hiện thực hóa nghiệp vụ quản lý bản ghi thu hoạch (UC-26).
+ * <p>
+ * Hỗ trợ ghi nhận sản lượng thu hoạch, cập nhật, xem chi tiết và tìm kiếm/lọc theo mùa vụ hoặc toàn trang trại.
+ * Kiểm soát chặt chẽ trạng thái mùa vụ, tính hợp lệ của sản lượng (kể cả trường hợp mất trắng 0 kg cần giải trình),
+ * và mốc thời gian thu hoạch so với ngày bắt đầu mùa vụ cũng như ngày xuống giống tại từng lô đất.
+ * Mặc định chạy trong giao dịch chỉ đọc ({@code readOnly = true}).
  */
 @Service
 @Transactional(readOnly = true)
 public class HarvestRecordServiceImpl implements HarvestRecordService {
 
+    /** Repository thao tác với bảng bản ghi thu hoạch. */
     private final HarvestRecordRepository harvestRecordRepository;
+
+    /** Repository truy vấn thông tin mùa vụ canh tác. */
     private final CropSeasonRepository cropSeasonRepository;
+
+    /** Repository xác thực tư cách thành viên đang hoạt động trong trang trại. */
     private final FarmMemberRepository farmMemberRepository;
+
+    /** Repository truy vấn lô đất canh tác (tùy chọn khi khởi tạo rút gọn). */
     private final BlockRepository blockRepository;
+
+    /** Repository truy vấn chi tiết phân bổ lô đất trong mùa vụ (chứa ngày xuống giống {@code plantedAt}). */
     private final CropSeasonBlockRepository cropSeasonBlockRepository;
 
+    /**
+     * Khởi tạo đầy đủ {@code HarvestRecordServiceImpl} với tất cả repository phụ thuộc.
+     *
+     * @param harvestRecordRepository   repository bản ghi thu hoạch
+     * @param cropSeasonRepository      repository mùa vụ canh tác
+     * @param farmMemberRepository      repository thành viên trang trại
+     * @param blockRepository           repository lô đất canh tác
+     * @param cropSeasonBlockRepository repository liên kết mùa vụ - lô đất
+     */
     @Autowired
     public HarvestRecordServiceImpl(
             HarvestRecordRepository harvestRecordRepository,
@@ -60,6 +83,14 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
         this.cropSeasonBlockRepository = cropSeasonBlockRepository;
     }
 
+    /**
+     * Constructor rút gọn không kèm {@link CropSeasonBlockRepository} (phục vụ kiểm thử hoặc tương thích ngược).
+     *
+     * @param harvestRecordRepository repository bản ghi thu hoạch
+     * @param cropSeasonRepository    repository mùa vụ canh tác
+     * @param farmMemberRepository    repository thành viên trang trại
+     * @param blockRepository         repository lô đất canh tác
+     */
     public HarvestRecordServiceImpl(
             HarvestRecordRepository harvestRecordRepository,
             CropSeasonRepository cropSeasonRepository,
@@ -68,6 +99,13 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
         this(harvestRecordRepository, cropSeasonRepository, farmMemberRepository, blockRepository, null);
     }
 
+    /**
+     * Constructor tối giản chỉ gồm các repository cốt lõi (không có {@link BlockRepository} và {@link CropSeasonBlockRepository}).
+     *
+     * @param harvestRecordRepository repository bản ghi thu hoạch
+     * @param cropSeasonRepository    repository mùa vụ canh tác
+     * @param farmMemberRepository    repository thành viên trang trại
+     */
     public HarvestRecordServiceImpl(
             HarvestRecordRepository harvestRecordRepository,
             CropSeasonRepository cropSeasonRepository,
@@ -75,14 +113,27 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
         this(harvestRecordRepository, cropSeasonRepository, farmMemberRepository, null, null);
     }
 
+    /**
+     * Ghi nhận một bản ghi thu hoạch mới cho mùa vụ canh tác.
+     *
+     * @param userId  ID người dùng đang ghi nhận thu hoạch
+     * @param request dữ liệu yêu cầu tạo bản ghi thu hoạch (sản lượng, đơn vị, phân loại, ngày thu hoạch, lô đất, ghi chú)
+     * @return {@link HarvestRecordRespDTO} của bản ghi thu hoạch vừa được lưu
+     * @throws ResourceNotFoundException nếu mùa vụ không tồn tại
+     * @throws ForbiddenException        nếu người dùng không phải thành viên đang hoạt động của trang trại
+     * @throws BadRequestException       nếu mùa vụ đã đóng/hủy, sản lượng/đơn vị không hợp lệ,
+     *                                   hoặc ngày thu hoạch sớm hơn ngày bắt đầu mùa vụ / ngày xuống giống
+     */
     @Override
     @Transactional
     public HarvestRecordRespDTO createHarvestRecord(Integer userId, CreateHarvestRecordReqDTO request) {
+        // 1. Tìm mùa vụ canh tác và xác thực quyền thành viên hoạt động của người ghi nhận
         CropSeason season = cropSeasonRepository.findById(request.cropSeasonId())
                 .orElseThrow(() -> new ResourceNotFoundException("Mùa vụ canh tác không tồn tại."));
 
         FarmMember recordedByMember = validateAndGetActiveMember(userId, season);
 
+        // 2. Chặn ghi nhận thu hoạch nếu mùa vụ đã hoàn thành, đã hủy hoặc đã lưu trữ
         String seasonStatus = season.getSeasonStatus();
         if (seasonStatus != null && ("completed".equalsIgnoreCase(seasonStatus)
                 || "cancelled".equalsIgnoreCase(seasonStatus)
@@ -90,6 +141,7 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
             throw new BadRequestException("Không thể ghi nhận thu hoạch cho mùa vụ đã đóng hoặc đã hủy.");
         }
 
+        // 3. Kiểm tra tính hợp lệ của sản lượng: không được âm; nếu bằng 0 (mất trắng) bắt buộc phải có ghi chú giải trình
         if (request.quantity() == null || request.quantity().compareTo(BigDecimal.ZERO) < 0) {
             throw new BadRequestException("Sản lượng thu hoạch không được âm.");
         }
@@ -97,15 +149,18 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
             throw new BadRequestException("Sản lượng thu hoạch phải lớn hơn 0, hoặc phải có ghi chú giải trình khi mất trắng (0 kg).");
         }
 
+        // 4. Kiểm tra đơn vị tính không được bỏ trống
         if (request.unit() == null || request.unit().trim().isEmpty()) {
             throw new BadRequestException("Đơn vị tính không được để trống.");
         }
 
+        // 5. Xác định ngày thu hoạch (mặc định là ngày hiện tại) và đối chiếu với ngày bắt đầu mùa vụ
         LocalDate harvestDate = request.harvestedAt() != null ? request.harvestedAt().toLocalDate() : LocalDate.now();
         if (season.getStartDate() != null && harvestDate.isBefore(season.getStartDate())) {
             throw new BadRequestException("Ngày thu hoạch (" + harvestDate + ") không thể trước ngày bắt đầu mùa vụ (" + season.getStartDate() + ").");
         }
 
+        // 6. Nếu có chỉ định lô đất, kiểm tra ngày thu hoạch không được sớm hơn ngày xuống giống (plantedAt) tại lô đó
         if (request.blockId() != null && cropSeasonBlockRepository != null) {
             cropSeasonBlockRepository.findByCropSeasonIdAndBlockIdWithDetails(season.getId(), request.blockId())
                     .ifPresent(csb -> {
@@ -115,6 +170,7 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
                     });
         }
 
+        // 7. Khởi tạo thực thể HarvestRecord và gán đầy đủ thông tin thu hoạch
         HarvestRecord record = new HarvestRecord();
         record.setFarm(season.getFarm());
         record.setCropSeason(season);
@@ -126,23 +182,38 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
         record.setQualityGrade(request.qualityGrade() != null ? request.qualityGrade().trim() : null);
         record.setNotes(request.notes() != null ? request.notes().trim() : null);
 
+        // Gắn lô đất canh tác nếu có blockId hợp lệ
         if (request.blockId() != null && blockRepository != null) {
             blockRepository.findById(request.blockId()).ifPresent(record::setBlock);
         }
 
+        // 8. Lưu bản ghi xuống cơ sở dữ liệu và trả về DTO phản hồi
         HarvestRecord savedRecord = harvestRecordRepository.save(record);
         return mapToResponse(savedRecord);
     }
 
+    /**
+     * Cập nhật một phần hoặc toàn bộ thông tin của bản ghi thu hoạch hiện có.
+     *
+     * @param userId          ID người dùng thực hiện cập nhật
+     * @param harvestRecordId ID bản ghi thu hoạch cần chỉnh sửa
+     * @param request         dữ liệu cập nhật (các trường {@code null} sẽ được giữ nguyên)
+     * @return {@link HarvestRecordRespDTO} sau khi cập nhật thành công
+     * @throws ResourceNotFoundException nếu bản ghi thu hoạch hoặc lô đất mới không tồn tại
+     * @throws ForbiddenException        nếu người dùng không thuộc trang trại của mùa vụ
+     * @throws BadRequestException       nếu mùa vụ đã đóng/hủy hoặc dữ liệu cập nhật vi phạm quy tắc nghiệp vụ
+     */
     @Override
     @Transactional
     public HarvestRecordRespDTO updateHarvestRecord(Integer userId, Integer harvestRecordId, UpdateHarvestRecordReqDTO request) {
+        // 1. Tìm bản ghi thu hoạch và xác thực quyền thành viên hoạt động
         HarvestRecord record = harvestRecordRepository.findById(harvestRecordId)
                 .orElseThrow(() -> new ResourceNotFoundException("Bản ghi thu hoạch không tồn tại."));
 
         CropSeason season = record.getCropSeason();
         validateAndGetActiveMember(userId, season);
 
+        // 2. Chặn chỉnh sửa bản ghi thuộc mùa vụ đã đóng, đã hủy hoặc đã lưu trữ
         if (season != null) {
             String seasonStatus = season.getSeasonStatus();
             if (seasonStatus != null && ("completed".equalsIgnoreCase(seasonStatus)
@@ -152,10 +223,12 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
             }
         }
 
+        // 3. Kiểm tra và cập nhật sản lượng thu hoạch (nếu có truyền)
         if (request.quantity() != null) {
             if (request.quantity().compareTo(BigDecimal.ZERO) < 0) {
                 throw new BadRequestException("Sản lượng thu hoạch không được âm.");
             }
+            // Kiểm tra ghi chú hiệu lực (ưu tiên ghi chú mới, nếu không thì dùng ghi chú hiện có) khi sản lượng = 0
             String effectiveNotes = request.notes() != null ? request.notes() : record.getNotes();
             if (request.quantity().compareTo(BigDecimal.ZERO) == 0 && (effectiveNotes == null || effectiveNotes.isBlank())) {
                 throw new BadRequestException("Sản lượng thu hoạch phải lớn hơn 0, hoặc phải có ghi chú giải trình khi mất trắng (0 kg).");
@@ -163,6 +236,7 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
             record.setQuantity(request.quantity());
         }
 
+        // 4. Kiểm tra và cập nhật sản lượng loại bỏ (không được âm)
         if (request.discardedQuantity() != null) {
             if (request.discardedQuantity().compareTo(BigDecimal.ZERO) < 0) {
                 throw new BadRequestException("Sản lượng loại bỏ không được âm.");
@@ -170,15 +244,18 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
             record.setDiscardedQuantity(request.discardedQuantity());
         }
 
+        // 5. Cập nhật đơn vị tính nếu có truyền chuỗi không rỗng
         if (request.unit() != null && !request.unit().trim().isEmpty()) {
             record.setUnit(request.unit().trim());
         }
 
+        // 6. Xác định ngày thu hoạch dự kiến sau cập nhật và kiểm tra không trước ngày bắt đầu mùa vụ
         LocalDate nextHarvestDate = request.harvestedAt() != null ? request.harvestedAt().toLocalDate() : record.getHarvestDate();
         if (season != null && season.getStartDate() != null && nextHarvestDate != null && nextHarvestDate.isBefore(season.getStartDate())) {
             throw new BadRequestException("Ngày thu hoạch (" + nextHarvestDate + ") không thể trước ngày bắt đầu mùa vụ (" + season.getStartDate() + ").");
         }
 
+        // 7. Kiểm tra ngày thu hoạch dự kiến so với ngày xuống giống của lô đất (lô mới hoặc lô hiện tại)
         Integer nextBlockId = request.blockId() != null ? request.blockId() : (record.getBlock() != null ? record.getBlock().getId() : null);
         if (season != null && nextBlockId != null && cropSeasonBlockRepository != null && nextHarvestDate != null) {
             cropSeasonBlockRepository.findByCropSeasonIdAndBlockIdWithDetails(season.getId(), nextBlockId)
@@ -189,6 +266,7 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
                     });
         }
 
+        // 8. Áp dụng các thay đổi về ngày thu hoạch, phân loại chất lượng, ghi chú và lô đất
         if (request.harvestedAt() != null) {
             record.setHarvestDate(nextHarvestDate);
         }
@@ -207,15 +285,39 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
             record.setBlock(block);
         }
 
+        // 9. Lưu cập nhật xuống cơ sở dữ liệu và trả về DTO
         HarvestRecord savedRecord = harvestRecordRepository.save(record);
         return mapToResponse(savedRecord);
     }
 
+    /**
+     * Lấy danh sách phân trang toàn bộ bản ghi thu hoạch của một mùa vụ (không áp dụng bộ lọc).
+     *
+     * @param userId       ID người dùng đang truy vấn
+     * @param cropSeasonId ID mùa vụ canh tác
+     * @param pageable     thông tin phân trang và sắp xếp
+     * @return kết quả phân trang chứa danh sách {@link HarvestRecordRespDTO}
+     */
     @Override
     public PageResp<HarvestRecordRespDTO> getHarvestRecordsBySeason(Integer userId, Integer cropSeasonId, Pageable pageable) {
+        // Ủy quyền sang phương thức lọc tổng quát với các tiêu chí lọc để trống
         return searchAndFilterHarvestRecords(userId, cropSeasonId, null, null, null, null, pageable);
     }
 
+    /**
+     * Tìm kiếm và lọc danh sách bản ghi thu hoạch trong phạm vi một mùa vụ canh tác.
+     *
+     * @param userId       ID người dùng đang truy vấn
+     * @param cropSeasonId ID mùa vụ canh tác
+     * @param keyword      từ khóa tìm kiếm theo ghi chú, phân loại chất lượng hoặc mã lô/ID
+     * @param qualityGrade phân loại chất lượng cần lọc chính xác (không phân biệt hoa thường)
+     * @param fromDate     mốc ngày thu hoạch từ (bao gồm)
+     * @param toDate       mốc ngày thu hoạch đến (bao gồm)
+     * @param pageable     thông tin phân trang và sắp xếp
+     * @return kết quả phân trang chứa danh sách {@link HarvestRecordRespDTO}
+     * @throws ResourceNotFoundException nếu mùa vụ không tồn tại
+     * @throws ForbiddenException        nếu người dùng không thuộc trang trại của mùa vụ
+     */
     @Override
     public PageResp<HarvestRecordRespDTO> searchAndFilterHarvestRecords(
             Integer userId,
@@ -226,15 +328,18 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
             LocalDateTime toDate,
             Pageable pageable) {
 
+        // 1. Tải mùa vụ và xác thực quyền thành viên hoạt động của người dùng
         CropSeason season = cropSeasonRepository.findById(cropSeasonId)
                 .orElseThrow(() -> new ResourceNotFoundException("Mùa vụ canh tác không tồn tại."));
 
         validateAndGetActiveMember(userId, season);
 
+        // 2. Xây dựng bộ lọc động (JPA Specification) theo mùa vụ và các tham số truy vấn
         Specification<HarvestRecord> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             predicates.add(cb.equal(root.get("cropSeason").get("id"), cropSeasonId));
 
+            // Lọc theo từ khóa: hỗ trợ bóc tách tiền tố mã lô (LOT-, GAP-VN-, GAP-) để khớp theo ID bản ghi
             if (keyword != null && !keyword.trim().isEmpty()) {
                 String cleanKw = keyword.trim().replace("LOT-", "").replace("GAP-VN-", "").replace("GAP-", "");
                 String pattern = "%" + keyword.trim().toLowerCase() + "%";
@@ -245,10 +350,12 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
                 predicates.add(cb.or(notesMatch, qualityMatch, idMatch));
             }
 
+            // Lọc theo phân loại chất lượng (không phân biệt hoa thường)
             if (qualityGrade != null && !qualityGrade.trim().isEmpty()) {
                 predicates.add(cb.equal(cb.lower(root.get("qualityGrade")), qualityGrade.trim().toLowerCase()));
             }
 
+            // Lọc theo khoảng ngày thu hoạch
             if (fromDate != null) {
                 predicates.add(cb.greaterThanOrEqualTo(root.get("harvestDate"), fromDate.toLocalDate()));
             }
@@ -260,11 +367,28 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
             return cb.and(predicates.toArray(new Predicate[0]));
         };
 
+        // 3. Thực thi truy vấn phân trang và ánh xạ sang DTO phản hồi
         Page<HarvestRecord> page = harvestRecordRepository.findAll(spec, pageable);
         return PageResp.map(page, this::mapToResponse);
     }
 
 
+    /**
+     * Tìm kiếm và lọc danh sách bản ghi thu hoạch trên toàn phạm vi một trang trại,
+     * có hỗ trợ thu hẹp theo mùa vụ, lô đất, từ khóa, phân loại chất lượng và khoảng ngày.
+     *
+     * @param userId       ID người dùng đang truy vấn
+     * @param farmId       ID trang trại cần tra cứu
+     * @param cropSeasonId ID mùa vụ tùy chọn
+     * @param blockId      ID lô đất tùy chọn
+     * @param keyword      từ khóa tìm kiếm theo ghi chú, chất lượng hoặc mã lô/ID
+     * @param qualityGrade phân loại chất lượng tùy chọn
+     * @param fromDate     mốc ngày thu hoạch từ (bao gồm)
+     * @param toDate       mốc ngày thu hoạch đến (bao gồm)
+     * @param pageable     thông tin phân trang và sắp xếp
+     * @return kết quả phân trang chứa danh sách {@link HarvestRecordRespDTO}
+     * @throws ForbiddenException nếu người dùng không phải thành viên đang hoạt động của trang trại
+     */
     @Override
     public PageResp<HarvestRecordRespDTO> searchFarmHarvestRecords(
             Integer userId,
@@ -277,21 +401,26 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
             LocalDateTime toDate,
             Pageable pageable) {
 
+        // 1. Xác thực người dùng có quyền truy cập trang trại ở trạng thái hoạt động
         farmMemberRepository.findByFarmIdAndUserIdAndStatus(farmId, userId, "active")
                 .orElseThrow(() -> new ForbiddenException("Bạn không có quyền truy cập thông tin trang trại này."));
 
+        // 2. Xây dựng bộ lọc động trên cấp toàn trang trại kèm các điều kiện tùy chọn
         Specification<HarvestRecord> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             predicates.add(cb.equal(root.get("farm").get("id"), farmId));
 
+            // Thu hẹp theo mùa vụ nếu được chỉ định
             if (cropSeasonId != null) {
                 predicates.add(cb.equal(root.get("cropSeason").get("id"), cropSeasonId));
             }
 
+            // Thu hẹp theo lô đất nếu được chỉ định
             if (blockId != null) {
                 predicates.add(cb.equal(root.get("block").get("id"), blockId));
             }
 
+            // Lọc từ khóa theo ghi chú, phân loại chất lượng hoặc mã lô (đã bỏ tiền tố LOT-/GAP-VN-/GAP-)
             if (keyword != null && !keyword.trim().isEmpty()) {
                 String cleanKw = keyword.trim().replace("LOT-", "").replace("GAP-VN-", "").replace("GAP-", "");
                 String pattern = "%" + keyword.trim().toLowerCase() + "%";
@@ -302,10 +431,12 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
                 predicates.add(cb.or(notesMatch, qualityMatch, idMatch));
             }
 
+            // Lọc theo phân loại chất lượng
             if (qualityGrade != null && !qualityGrade.trim().isEmpty()) {
                 predicates.add(cb.equal(cb.lower(root.get("qualityGrade")), qualityGrade.trim().toLowerCase()));
             }
 
+            // Lọc theo khoảng ngày thu hoạch
             if (fromDate != null) {
                 predicates.add(cb.greaterThanOrEqualTo(root.get("harvestDate"), fromDate.toLocalDate()));
             }
@@ -317,28 +448,56 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
             return cb.and(predicates.toArray(new Predicate[0]));
         };
 
+        // 3. Thực thi truy vấn phân trang và ánh xạ sang DTO phản hồi
         Page<HarvestRecord> page = harvestRecordRepository.findAll(spec, pageable);
         return PageResp.map(page, this::mapToResponse);
     }
 
+    /**
+     * Lấy thông tin chi tiết một bản ghi thu hoạch theo ID.
+     *
+     * @param userId          ID người dùng đang truy vấn
+     * @param harvestRecordId ID bản ghi thu hoạch
+     * @return {@link HarvestRecordRespDTO} chứa thông tin chi tiết bản ghi thu hoạch
+     * @throws ResourceNotFoundException nếu bản ghi thu hoạch không tồn tại
+     * @throws ForbiddenException        nếu người dùng không thuộc trang trại sở hữu mùa vụ
+     */
     @Override
     public HarvestRecordRespDTO getHarvestRecordById(Integer userId, Integer harvestRecordId) {
+        // 1. Tìm bản ghi thu hoạch theo ID
         HarvestRecord record = harvestRecordRepository.findById(harvestRecordId)
                 .orElseThrow(() -> new ResourceNotFoundException("Bản ghi thu hoạch không tồn tại."));
 
+        // 2. Xác thực quyền truy cập của người dùng đối với trang trại chứa mùa vụ
         validateAndGetActiveMember(userId, record.getCropSeason());
 
+        // 3. Chuyển đổi và trả về DTO
         return mapToResponse(record);
     }
 
+    /**
+     * Xác thực người dùng là thành viên đang hoạt động ({@code "active"}) của trang trại sở hữu mùa vụ.
+     *
+     * @param userId ID người dùng cần kiểm tra
+     * @param season mùa vụ canh tác
+     * @return bản ghi {@link FarmMember} đang hoạt động
+     * @throws ForbiddenException nếu người dùng không có quyền trên trang trại này
+     */
     private FarmMember validateAndGetActiveMember(Integer userId, CropSeason season) {
         Farm farm = season.getFarm();
         return farmMemberRepository.findByFarmIdAndUserIdAndStatus(farm.getId(), userId, "active")
                 .orElseThrow(() -> new ForbiddenException("Bạn không có quyền truy cập hoặc ghi nhận thu hoạch cho mùa vụ của trang trại này."));
     }
 
+    /** Mapper chuyển đổi thực thể {@link HarvestRecord} sang {@link HarvestRecordRespDTO}. */
     private final HarvestRecordMapper harvestRecordMapper = new HarvestRecordMapper();
 
+    /**
+     * Chuyển đổi thực thể {@link HarvestRecord} sang DTO phản hồi.
+     *
+     * @param record thực thể bản ghi thu hoạch
+     * @return {@link HarvestRecordRespDTO}
+     */
     private HarvestRecordRespDTO mapToResponse(HarvestRecord record) {
         return harvestRecordMapper.toResponse(record);
     }

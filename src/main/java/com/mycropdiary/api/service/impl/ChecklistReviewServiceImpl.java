@@ -33,36 +33,89 @@ import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 
+/**
+ * Lớp triển khai nghiệp vụ tự đánh giá tuân thủ VietGAP theo bảng kiểm (Checklist) cho trang trại.
+ * <p>
+ * Hỗ trợ toàn bộ vòng đời của một đợt đánh giá checklist VietGAP ({@link ChecklistRun}):
+ * <ul>
+ *     <li>Khởi tạo đợt đánh giá toàn diện theo bộ tiêu chí Master VietGAP (33 tiêu chí) và lưu phiên bản {@code checklistVersion}.</li>
+ *     <li>Tự động đối soát dữ liệu thực tế từ hệ thống (đất, nước, nhật ký canh tác, vật tư, kho, thiết bị, rác thải nguy hại, đào tạo, thu hoạch) qua engine {@link #evaluateRuleAutomatically}.</li>
+ *     <li>Hỗ trợ luồng legacy chạy kiểm tra cho 1 quy tắc cụ thể.</li>
+ *     <li>Cập nhật thủ công từng tiêu chí (kèm ghi chú, hình ảnh và tham chiếu minh chứng).</li>
+ *     <li>Chốt/khóa biên bản đánh giá thành snapshot bất biến và tính tỷ lệ đạt tuân thủ ({@code compliancePercent}).</li>
+ *     <li>Chạy lại đối soát tự động, xem lịch sử, chi tiết và xuất báo cáo PDF biên bản kiểm tra VietGAP.</li>
+ * </ul>
+ */
 @Service
 @Transactional
 public class ChecklistReviewServiceImpl implements ChecklistReviewService {
 
+    /** Tập các trạng thái hợp lệ cho từng mục kết quả kiểm tra ({@link ChecklistResult}). */
     private static final Set<String> VALID_RESULT_STATUSES = Set.of("pass", "fail", "not_applicable", "pending");
+    /** Tập các trạng thái hợp lệ cho một đợt kiểm tra checklist ({@link ChecklistRun}). */
     private static final Set<String> VALID_RUN_STATUSES = Set.of("open", "in_progress", "completed", "cancelled");
 
+    /** Repository truy vấn bộ quy tắc/tiêu chí checklist VietGAP ({@link ChecklistRule}). */
     private final ChecklistRuleRepository checklistRuleRepository;
+    /** Repository thao tác với các đợt chạy đánh giá checklist ({@link ChecklistRun}). */
     private final ChecklistReviewRepository checklistRunRepository;
+    /** Repository thao tác với từng mục kết quả đánh giá chi tiết ({@link ChecklistResult}). */
     private final ChecklistResultRepository checklistResultRepository;
+    /** Repository truy vấn mùa vụ ({@link CropSeason}) gắn với đợt kiểm tra. */
     private final CropSeasonRepository cropSeasonRepository;
+    /** Repository truy vấn lô đất ({@link Block}) trong trường hợp đánh giá theo lô cụ thể. */
     private final BlockRepository blockRepository;
+    /** Repository truy vấn thành viên trang trại ({@link FarmMember}) phụ trách hoặc thực hiện kiểm tra. */
     private final FarmMemberRepository farmMemberRepository;
+    /** Repository truy vấn thông tin trang trại ({@link Farm}), bao gồm sơ đồ và tọa độ vùng trồng. */
     private final FarmRepository farmRepository;
+    /** Repository truy vấn phiếu đánh giá mẫu đất ({@link SoilAssessment}) phục vụ đối soát {@code VG-NL-01}. */
     private final SoilAssessmentRepository soilAssessmentRepository;
+    /** Repository truy vấn phiếu đánh giá nguồn nước tưới ({@link WaterAssessment}) phục vụ đối soát {@code VG-NL-01}. */
     private final WaterAssessmentRepository waterAssessmentRepository;
+    /** Repository truy vấn nhật ký hoạt động canh tác ({@link FarmingActivity}) phục vụ đối soát phun thuốc, PHI và ghi chép nhật ký. */
     private final FarmingActivityRepository farmingActivityRepository;
+    /** Repository truy vấn bản ghi thu hoạch ({@link HarvestRecord}) phục vụ đối soát PHI, truy xuất nguồn gốc và cân bằng khối lượng. */
     private final HarvestRecordRepository harvestRecordRepository;
+    /** Repository truy vấn hồ sơ đào tạo nhân sự ({@link TrainingRecord}) phục vụ đối soát {@code VG-HS-01}, {@code VG-HS-02}. */
     private final TrainingRecordRepository trainingRecordRepository;
+    /** Repository truy vấn danh sách kho vật tư ({@link Warehouse}) phục vụ đối soát {@code VG-CS-01}. */
     private final WarehouseRepository warehouseRepository;
+    /** Repository truy vấn lịch sử sử dụng vật tư ({@link MaterialUsage}) phục vụ đối soát giống, phân bón và thuốc BVTV. */
     private final MaterialUsageRepository materialUsageRepository;
+    /** Dịch vụ kết xuất biên bản tự đánh giá VietGAP ra định dạng PDF. */
     private final VietGapPdfExportService pdfExportService;
+    /** Thành phần kiểm tra quyền truy cập trang trại của người dùng hiện tại. */
     private final FarmAccessGuard accessGuard;
 
+    /** Repository tùy chọn truy vấn nhật ký thu gom rác thải nguy hại / vỏ bao bì thuốc BVTV (phục vụ {@code VG-TV-04}, {@code VG-AT-04}). */
     @Autowired(required = false)
     private HazardousWasteLogRepository hazardousWasteLogRepository;
 
+    /** Repository tùy chọn truy vấn nhật ký vệ sinh/bảo dưỡng thiết bị (phục vụ {@code VG-CS-03}, {@code VG-AT-04}). */
     @Autowired(required = false)
     private EquipmentMaintenanceLogRepository equipmentMaintenanceLogRepository;
 
+    /**
+     * Khởi tạo {@link ChecklistReviewServiceImpl} với đầy đủ các repository và dịch vụ phụ thuộc bắt buộc.
+     *
+     * @param checklistRuleRepository   repository quản lý bộ quy tắc checklist
+     * @param checklistRunRepository    repository quản lý đợt đánh giá checklist
+     * @param checklistResultRepository repository quản lý kết quả từng tiêu chí
+     * @param cropSeasonRepository      repository quản lý mùa vụ
+     * @param blockRepository           repository quản lý lô đất
+     * @param farmMemberRepository      repository quản lý thành viên trang trại
+     * @param farmRepository            repository quản lý trang trại
+     * @param soilAssessmentRepository  repository quản lý đánh giá đất
+     * @param waterAssessmentRepository repository quản lý đánh giá nước
+     * @param farmingActivityRepository repository quản lý hoạt động canh tác
+     * @param harvestRecordRepository   repository quản lý bản ghi thu hoạch
+     * @param trainingRecordRepository  repository quản lý hồ sơ đào tạo
+     * @param warehouseRepository       repository quản lý kho vật tư
+     * @param materialUsageRepository   repository quản lý sử dụng vật tư
+     * @param pdfExportService          dịch vụ xuất báo cáo PDF VietGAP
+     * @param accessGuard               bộ kiểm tra phân quyền trang trại
+     */
     @Autowired
     public ChecklistReviewServiceImpl(ChecklistRuleRepository checklistRuleRepository,
                                        ChecklistReviewRepository checklistRunRepository,
@@ -98,10 +151,31 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
         this.accessGuard = accessGuard;
     }
 
+    /**
+     * Khởi tạo một đợt tự đánh giá tuân thủ VietGAP toàn diện theo bộ tiêu chí Master của hệ thống.
+     * <p>
+     * Quy trình thực hiện:
+     * <ol>
+     *     <li>Kiểm tra quyền truy cập trang trại và tính hợp lệ của trang trại, mùa vụ, lô đất (nếu có) và người phụ trách.</li>
+     *     <li>Lấy danh sách 33 tiêu chí Master của hệ thống (hoặc fallback sang bộ tiêu chí khả dụng của trang trại).</li>
+     *     <li>Tạo bản ghi {@link ChecklistRun} ở trạng thái {@code in_progress} và lưu phiên bản {@code checklistVersion}.</li>
+     *     <li>Sinh từng {@link ChecklistResult} cho mỗi tiêu chí, chạy engine đối soát tự động {@link #evaluateRuleAutomatically}.</li>
+     *     <li>Tổng hợp số lượng tiêu chí đạt/không đạt/không áp dụng và tính tỷ lệ tuân thủ ban đầu ({@code compliancePercent}).</li>
+     * </ol>
+     *
+     * @param currentUserId ID người dùng hiện tại
+     * @param farmId        ID trang trại thực hiện đánh giá
+     * @param request       thông tin khởi tạo đợt đánh giá (mùa vụ, lô đất, người phụ trách, thời gian dự kiến)
+     * @return thông tin đợt đánh giá kèm toàn bộ danh sách kết quả tiêu chí dưới dạng {@link ChecklistResultRespDTO}
+     * @throws ResourceNotFoundException nếu không tìm thấy trang trại, mùa vụ, lô đất hoặc người phụ trách
+     * @throws BadRequestException       nếu mùa vụ/lô đất/người phụ trách không thuộc trang trại này
+     */
     @Override
     public ChecklistResultRespDTO initVietGapAuditRun(Integer currentUserId, Integer farmId, InitVietGapAuditRunReqDTO request) {
+        // Bước 1: Kiểm tra quyền truy cập trang trại
         accessGuard.requireFarmAccess(currentUserId, farmId);
 
+        // Bước 2: Kiểm tra sự tồn tại của trang trại và mùa vụ thuộc đúng trang trại
         Farm farm = farmRepository.findById(farmId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy trang trại ID: " + farmId));
 
@@ -111,6 +185,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             throw new BadRequestException("Mùa vụ không thuộc trang trại này");
         }
 
+        // Bước 3: Nếu có chỉ định lô đất cụ thể, kiểm tra lô đất tồn tại và thuộc trang trại
         Block block = null;
         if (request.blockId() != null) {
             block = blockRepository.findById(request.blockId())
@@ -120,14 +195,16 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             }
         }
 
+        // Bước 4: Xác định thành viên phụ trách đợt đánh giá
         FarmMember assignedMember = resolveAssignedMember(farmId, currentUserId, request.assignedToMemberId());
 
-        // Lấy 33 tiêu chí Master của hệ thống
+        // Bước 5: Lấy 33 tiêu chí Master của hệ thống; nếu chưa cấu hình Master thì lấy các quy tắc khả dụng của trang trại
         List<ChecklistRule> masterRules = checklistRuleRepository.findSystemMasterRules();
         if (masterRules.isEmpty()) {
             masterRules = checklistRuleRepository.findAvailableRulesForFarm(farmId);
         }
 
+        // Bước 6: Khởi tạo và lưu bản ghi đợt kiểm tra (ChecklistRun) với phiên bản bộ tiêu chí hiện hành
         ChecklistRun run = new ChecklistRun();
         run.setFarm(farm);
         run.setCropSeason(season);
@@ -140,6 +217,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
 
         ChecklistRun savedRun = checklistRunRepository.save(run);
 
+        // Bước 7: Tạo bản ghi kết quả cho từng tiêu chí và chạy engine đối soát tự động
         List<ChecklistResultItemRespDTO> itemResps = new ArrayList<>();
         int passedCount = 0;
         int failedCount = 0;
@@ -150,6 +228,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             result.setChecklistRun(savedRun);
             result.setChecklistRule(rule);
             result.setCheckedBy(assignedMember);
+            // Sao chụp snapshot thông tin tiêu chí tại thời điểm chạy để bảo toàn lịch sử khi rule thay đổi về sau
             result.setRuleCode(rule.getRuleCode());
             result.setRuleName(rule.getRuleName());
             result.setCategory(rule.getCategory());
@@ -164,11 +243,13 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             ChecklistResult savedResult = checklistResultRepository.save(result);
             itemResps.add(ChecklistResultItemRespDTO.fromEntity(savedResult));
 
+            // Thống kê nhanh số mục đạt / không đạt / không áp dụng sau khi chạy tự động
             if ("pass".equalsIgnoreCase(savedResult.getResultStatus())) passedCount++;
             else if ("fail".equalsIgnoreCase(savedResult.getResultStatus())) failedCount++;
             else if ("not_applicable".equalsIgnoreCase(savedResult.getResultStatus())) naCount++;
         }
 
+        // Bước 8: Cập nhật số liệu tổng hợp và tỷ lệ đạt tuân thủ (loại trừ các mục not_applicable khỏi mẫu số, làm tròn 1 chữ số thập phân)
         int total = itemResps.size();
         savedRun.setTotalItems(total);
         savedRun.setPassedItems(passedCount);
@@ -181,8 +262,25 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
         return ChecklistResultRespDTO.fromEntity(savedRun, itemResps);
     }
 
+    /**
+     * Chạy một đợt kiểm tra checklist cho trang trại.
+     * <p>
+     * Hỗ trợ 2 chế độ:
+     * <ul>
+     *     <li>Nếu {@code checklistRuleId == null}: ủy quyền sang {@link #initVietGapAuditRun} để chạy đợt tự đánh giá toàn diện 33 tiêu chí VietGAP.</li>
+     *     <li>Nếu {@code checklistRuleId != null}: chạy theo luồng legacy cho một quy tắc kiểm tra đơn lẻ và lưu ngay các mục kết quả truyền lên (nếu có).</li>
+     * </ul>
+     *
+     * @param currentUserId ID người dùng hiện tại
+     * @param farmId        ID trang trại
+     * @param request       dữ liệu yêu cầu chạy checklist
+     * @return kết quả đợt kiểm tra dưới dạng {@link ChecklistResultRespDTO}
+     * @throws ResourceNotFoundException nếu không tìm thấy quy tắc, mùa vụ hoặc lô đất
+     * @throws BadRequestException       nếu thực thể không thuộc trang trại hoặc trạng thái kết quả không hợp lệ
+     */
     @Override
     public ChecklistResultRespDTO runChecklist(Integer currentUserId, Integer farmId, RunChecklistReqDTO request) {
+        // Kiểm tra quyền truy cập trang trại
         accessGuard.requireFarmAccess(currentUserId, farmId);
 
         if (request.checklistRuleId() == null) {
@@ -201,10 +299,12 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
         ChecklistRule rule = checklistRuleRepository.findById(request.checklistRuleId())
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy quy tắc kiểm tra ID: " + request.checklistRuleId()));
 
+        // Nếu rule là rule riêng của trang trại thì phải thuộc đúng farmId hiện tại
         if (rule.getFarm() != null && !rule.getFarm().getId().equals(farmId)) {
             throw new BadRequestException("Quy tắc kiểm tra không thuộc trang trại này");
         }
 
+        // Kiểm tra mùa vụ (tùy chọn) thuộc đúng trang trại
         CropSeason season = null;
         if (request.cropSeasonId() != null) {
             season = cropSeasonRepository.findById(request.cropSeasonId())
@@ -214,6 +314,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             }
         }
 
+        // Kiểm tra lô đất (tùy chọn) thuộc đúng trang trại
         Block block = null;
         if (request.blockId() != null) {
             block = blockRepository.findById(request.blockId())
@@ -223,12 +324,15 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             }
         }
 
+        // Xác định thành viên phụ trách
         FarmMember assignedMember = resolveAssignedMember(farmId, currentUserId, request.assignedToMemberId());
 
+        // Nếu client đã gửi kèm danh sách kết quả thì đánh dấu hoàn tất ngay ("completed"), ngược lại để "open"
         boolean hasItems = request.items() != null && !request.items().isEmpty();
         String initialStatus = hasItems ? "completed" : "open";
         Instant completedAt = hasItems ? Instant.now() : null;
 
+        // Ưu tiên lấy đối tượng Farm từ rule -> season -> truy vấn trực tiếp theo farmId
         Farm farm = rule.getFarm() != null ? rule.getFarm() :
                 (season != null ? season.getFarm() : farmRepository.findById(farmId).orElse(null));
 
@@ -246,9 +350,11 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
 
         ChecklistRun savedRun = checklistRunRepository.save(run);
 
+        // Lưu từng mục kết quả được gửi lên trong luồng legacy
         List<ChecklistResultItemRespDTO> resultResps = new ArrayList<>();
         if (hasItems) {
             for (SubmitChecklistItemReqDTO itemReq : request.items()) {
+                // Chuẩn hóa và kiểm tra trạng thái kết quả hợp lệ
                 String status = itemReq.resultStatus().toLowerCase().trim();
                 if (!VALID_RESULT_STATUSES.contains(status)) {
                     throw new BadRequestException("Trạng thái kiểm tra không hợp lệ: " + itemReq.resultStatus()
@@ -278,8 +384,24 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
         return ChecklistResultRespDTO.fromEntity(savedRun, resultResps);
     }
 
+    /**
+     * Cập nhật kết quả đánh giá thủ công cho một mục tiêu chí cụ thể trong đợt kiểm tra chưa hoàn tất.
+     * <p>
+     * Đợt kiểm tra đã chuyển sang trạng thái {@code completed} sẽ bị khóa (snapshot bất biến) và không cho phép sửa.
+     * Khi cập nhật thủ công, cờ {@code isAutoEvaluated} được đặt lại thành {@code false}.
+     *
+     * @param currentUserId ID người dùng hiện tại thực hiện cập nhật
+     * @param farmId        ID trang trại
+     * @param runId         ID đợt kiểm tra ({@link ChecklistRun})
+     * @param resultId      ID mục kết quả tiêu chí ({@link ChecklistResult}) cần cập nhật
+     * @param request       dữ liệu cập nhật (trạng thái, ghi chú, ảnh minh chứng, loại và ID bản ghi tham chiếu)
+     * @return mục kết quả sau khi lưu dưới dạng {@link ChecklistResultItemRespDTO}
+     * @throws ResourceNotFoundException nếu không tìm thấy đợt kiểm tra hoặc mục kết quả
+     * @throws BadRequestException       nếu đợt đã khóa, mục không thuộc đợt, hoặc trạng thái không hợp lệ
+     */
     @Override
     public ChecklistResultItemRespDTO updateChecklistItem(Integer currentUserId, Integer farmId, Integer runId, Integer resultId, UpdateChecklistItemReqDTO request) {
+        // Bước 1: Kiểm tra quyền truy cập trang trại và xác thực đợt kiểm tra thuộc trang trại
         accessGuard.requireFarmAccess(currentUserId, farmId);
 
         ChecklistRun run = checklistRunRepository.findByIdWithDetails(runId)
@@ -287,10 +409,12 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
 
         validateRunBelongsToFarm(run, farmId);
 
+        // Bước 2: Chặn chỉnh sửa nếu biên bản đã được chốt hoàn tất (bảo toàn tính bất biến của snapshot)
         if ("completed".equalsIgnoreCase(run.getRunStatus())) {
             throw new BadRequestException("Đợt tự đánh giá VietGAP đã hoàn tất và bị khóa (Snapshot bất biến), không thể chỉnh sửa.");
         }
 
+        // Bước 3: Tìm mục kết quả và đảm bảo mục này thuộc đúng đợt kiểm tra runId
         ChecklistResult result = checklistResultRepository.findById(resultId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy mục kiểm tra ID: " + resultId));
 
@@ -298,17 +422,20 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             throw new BadRequestException("Mục kiểm tra không thuộc đợt đánh giá này.");
         }
 
+        // Bước 4: Chuẩn hóa và kiểm tra trạng thái hợp lệ (pass, fail, not_applicable, pending)
         String status = request.resultStatus().toLowerCase().trim();
         if (!VALID_RESULT_STATUSES.contains(status)) {
             throw new BadRequestException("Trạng thái kiểm tra không hợp lệ: " + request.resultStatus()
                     + ". Chỉ chấp nhận: pass, fail, not_applicable, pending.");
         }
 
+        // Bước 5: Ghi nhận thành viên hiện tại là người trực tiếp kiểm tra mục này
         FarmMember currentMember = farmMemberRepository.findByFarmIdAndUserIdAndStatus(farmId, currentUserId, "active").orElse(null);
         if (currentMember != null) {
             result.setCheckedBy(currentMember);
         }
 
+        // Bước 6: Cập nhật trạng thái, ghi chú, minh chứng và đánh dấu là đánh giá thủ công (isAutoEvaluated = false)
         result.setResultStatus(status);
         if (request.notes() != null) {
             result.setNotes(request.notes().trim());
@@ -329,8 +456,24 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
         return ChecklistResultItemRespDTO.fromEntity(saved);
     }
 
+    /**
+     * Hoàn tất và khóa biên bản tự đánh giá VietGAP (chuyển trạng thái sang {@code completed}).
+     * <p>
+     * Yêu cầu tất cả các tiêu chí đều đã được đánh giá (không còn mục nào ở trạng thái {@code pending}).
+     * Sau khi kiểm tra hợp lệ, hệ thống tổng hợp lại số mục đạt/không đạt/không áp dụng,
+     * tính tỷ lệ tuân thủ {@code compliancePercent = passed / (total - na) * 100} (làm tròn 1 chữ số thập phân)
+     * và chốt thời điểm hoàn thành {@code completedAt}.
+     *
+     * @param currentUserId ID người dùng hiện tại
+     * @param farmId        ID trang trại
+     * @param runId         ID đợt kiểm tra cần chốt
+     * @return kết quả biên bản đã hoàn tất dưới dạng {@link ChecklistResultRespDTO}
+     * @throws ResourceNotFoundException nếu không tìm thấy đợt kiểm tra
+     * @throws BadRequestException       nếu đợt chưa có tiêu chí nào hoặc vẫn còn tiêu chí đang {@code pending}
+     */
     @Override
     public ChecklistResultRespDTO completeChecklistRun(Integer currentUserId, Integer farmId, Integer runId) {
+        // Bước 1: Kiểm tra quyền truy cập và xác thực đợt kiểm tra thuộc trang trại
         accessGuard.requireFarmAccess(currentUserId, farmId);
 
         ChecklistRun run = checklistRunRepository.findByIdWithDetails(runId)
@@ -338,15 +481,18 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
 
         validateRunBelongsToFarm(run, farmId);
 
+        // Nếu đợt đã hoàn tất trước đó (idempotent), trả về luôn kết quả hiện có
         if ("completed".equalsIgnoreCase(run.getRunStatus())) {
             return getChecklistResult(currentUserId, runId);
         }
 
+        // Bước 2: Nạp toàn bộ kết quả tiêu chí của đợt kiểm tra
         List<ChecklistResult> results = checklistResultRepository.findByRunIdWithDetails(runId);
         if (results.isEmpty()) {
             throw new BadRequestException("Đợt kiểm tra chưa có tiêu chí nào.");
         }
 
+        // Bước 3: Thống kê số lượng theo từng trạng thái đánh giá
         int passed = 0;
         int failed = 0;
         int na = 0;
@@ -360,10 +506,12 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             else pending++;
         }
 
+        // Không cho phép chốt biên bản nếu vẫn còn tiêu chí chưa được đánh giá
         if (pending > 0) {
             throw new BadRequestException("Còn " + pending + " tiêu chí chưa hoàn thành đánh giá. Vui lòng kiểm tra đầy đủ trước khi khóa biên bản.");
         }
 
+        // Bước 4: Tính tỷ lệ tuân thủ (chỉ tính trên các tiêu chí có áp dụng = total - na) và khóa biên bản
         int total = results.size();
         run.setTotalItems(total);
         run.setPassedItems(passed);
@@ -379,8 +527,20 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
         return ChecklistResultRespDTO.fromEntity(saved, itemResps);
     }
 
+    /**
+     * Chạy lại engine đối soát tự động ({@link #evaluateRuleAutomatically}) trên toàn bộ tiêu chí
+     * của một đợt kiểm tra đang mở để cập nhật kết quả mới nhất từ dữ liệu thực tế trong hệ thống.
+     *
+     * @param currentUserId ID người dùng hiện tại
+     * @param farmId        ID trang trại
+     * @param runId         ID đợt kiểm tra cần chạy lại đối soát tự động
+     * @return kết quả đợt kiểm tra sau khi đối soát lại dưới dạng {@link ChecklistResultRespDTO}
+     * @throws ResourceNotFoundException nếu không tìm thấy đợt kiểm tra
+     * @throws BadRequestException       nếu đợt kiểm tra đã hoàn tất và bị khóa
+     */
     @Override
     public ChecklistResultRespDTO autoCheckRun(Integer currentUserId, Integer farmId, Integer runId) {
+        // Kiểm tra quyền truy cập và xác thực đợt kiểm tra thuộc trang trại
         accessGuard.requireFarmAccess(currentUserId, farmId);
 
         ChecklistRun run = checklistRunRepository.findByIdWithDetails(runId)
@@ -388,10 +548,12 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
 
         validateRunBelongsToFarm(run, farmId);
 
+        // Chặn chạy lại đối soát tự động đối với biên bản đã hoàn tất
         if ("completed".equalsIgnoreCase(run.getRunStatus())) {
             throw new BadRequestException("Đợt tự đánh giá VietGAP đã hoàn tất và bị khóa, không thể chạy lại tự động.");
         }
 
+        // Duyệt từng tiêu chí, đối soát lại dữ liệu mới nhất và lưu xuống cơ sở dữ liệu
         List<ChecklistResult> results = checklistResultRepository.findByRunIdWithDetails(runId);
         for (ChecklistResult r : results) {
             evaluateRuleAutomatically(r, farmId, run.getCropSeason(), run.getBlock());
@@ -401,21 +563,39 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
         return getChecklistResult(currentUserId, runId);
     }
 
+    /**
+     * Kết xuất báo cáo biên bản tự đánh giá VietGAP của một đợt kiểm tra ra mảng byte PDF.
+     *
+     * @param currentUserId ID người dùng hiện tại
+     * @param farmId        ID trang trại
+     * @param runId         ID đợt kiểm tra cần xuất PDF
+     * @return nội dung file PDF dưới dạng {@code byte[]}
+     */
     @Override
     @Transactional(readOnly = true)
     public byte[] exportAuditReportPdf(Integer currentUserId, Integer farmId, Integer runId) {
+        // Kiểm tra quyền truy cập trang trại, lấy toàn bộ dữ liệu biên bản rồi gọi dịch vụ xuất PDF
         accessGuard.requireFarmAccess(currentUserId, farmId);
 
         ChecklistResultRespDTO runResp = getChecklistResult(currentUserId, runId);
         return pdfExportService.generateAuditReportPdf(runResp);
     }
 
+    /**
+     * Lấy chi tiết đầy đủ một đợt kiểm tra checklist kèm danh sách tất cả các mục kết quả tiêu chí.
+     *
+     * @param currentUserId ID người dùng hiện tại
+     * @param runId         ID đợt kiểm tra
+     * @return thông tin đợt kiểm tra và danh sách mục kết quả dưới dạng {@link ChecklistResultRespDTO}
+     * @throws ResourceNotFoundException nếu không tìm thấy đợt kiểm tra theo ID
+     */
     @Override
     @Transactional(readOnly = true)
     public ChecklistResultRespDTO getChecklistResult(Integer currentUserId, Integer runId) {
         ChecklistRun run = checklistRunRepository.findByIdWithDetails(runId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy lượt chạy kiểm tra ID: " + runId));
 
+        // Suy ra farmId từ đợt kiểm tra để xác thực quyền truy cập của người dùng
         Integer farmId = getRunFarmId(run);
         if (farmId != null) {
             accessGuard.requireFarmAccess(currentUserId, farmId);
@@ -427,17 +607,29 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
         return ChecklistResultRespDTO.fromEntity(run, itemResps);
     }
 
+    /**
+     * Lấy lịch sử các đợt kiểm tra checklist của một trang trại, hỗ trợ lọc tùy chọn theo mùa vụ và trạng thái đợt chạy.
+     *
+     * @param currentUserId ID người dùng hiện tại
+     * @param farmId        ID trang trại
+     * @param cropSeasonId  ID mùa vụ cần lọc (tùy chọn)
+     * @param runStatus     trạng thái đợt kiểm tra cần lọc: {@code open}, {@code in_progress}, {@code completed}, {@code cancelled} (tùy chọn)
+     * @return danh sách {@link ChecklistResultRespDTO} kèm các mục kết quả chi tiết
+     * @throws BadRequestException nếu {@code runStatus} không nằm trong danh sách trạng thái hợp lệ
+     */
     @Override
     @Transactional(readOnly = true)
     public List<ChecklistResultRespDTO> getChecklistRunHistory(Integer currentUserId, Integer farmId, Integer cropSeasonId, String runStatus) {
         accessGuard.requireFarmAccess(currentUserId, farmId);
 
+        // Chuẩn hóa và kiểm tra hợp lệ cho tham số lọc trạng thái đợt chạy (nếu được cung cấp)
         String trimmedStatus = (runStatus != null && !runStatus.isBlank()) ? runStatus.toLowerCase().trim() : null;
         if (trimmedStatus != null && !VALID_RUN_STATUSES.contains(trimmedStatus)) {
             throw new BadRequestException("Trạng thái lượt kiểm tra không hợp lệ: " + runStatus
                     + ". Chỉ chấp nhận: open, in_progress, completed, cancelled.");
         }
 
+        // Truy vấn danh sách đợt kiểm tra và nạp kèm danh sách mục kết quả của từng đợt
         List<ChecklistRun> runs = checklistRunRepository.findRunsByFarm(farmId, cropSeasonId, trimmedStatus);
 
         return runs.stream().map(run -> {
@@ -447,12 +639,21 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
         }).toList();
     }
 
+    /**
+     * Lấy danh sách chi tiết từng mục tiêu chí kiểm tra của một đợt đánh giá cụ thể.
+     *
+     * @param currentUserId ID người dùng hiện tại
+     * @param runId         ID đợt kiểm tra
+     * @return danh sách {@link ChecklistResultItemRespDTO} của đợt kiểm tra
+     * @throws ResourceNotFoundException nếu không tìm thấy đợt kiểm tra theo ID
+     */
     @Override
     @Transactional(readOnly = true)
     public List<ChecklistResultItemRespDTO> getChecklistItemDetails(Integer currentUserId, Integer runId) {
         ChecklistRun run = checklistRunRepository.findByIdWithDetails(runId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy lượt chạy kiểm tra ID: " + runId));
 
+        // Kiểm tra quyền truy cập trang trại sở hữu đợt kiểm tra
         Integer farmId = getRunFarmId(run);
         if (farmId != null) {
             accessGuard.requireFarmAccess(currentUserId, farmId);
@@ -466,15 +667,38 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
     // PRIVATE HELPER ENGINES
     // =========================================================================
 
+    /**
+     * Engine đối soát tự động một tiêu chí VietGAP dựa trên mã quy tắc ({@code ruleCode})
+     * và dữ liệu thực tế đã được ghi nhận trong hệ thống MyCropDiary.
+     * <p>
+     * Các nhóm mã tiêu chí được hỗ trợ tự động đánh giá:
+     * <ul>
+     *     <li>{@code VG-NL-*} (Nguyên liệu & môi trường): {@code VG-NL-01} (kiểm nghiệm đất/nước trong 12 tháng), {@code VG-NL-03} (nguồn gốc giống).</li>
+     *     <li>{@code VG-CS-*} (Cơ sở hạ tầng & thiết bị): {@code VG-CS-01} (kho phân bón/thuốc BVTV), {@code VG-CS-03} (vệ sinh/bảo dưỡng thiết bị), {@code VG-CS-04} (sơ đồ vùng trồng).</li>
+     *     <li>{@code VG-PB-*} (Phân bón): {@code VG-PB-01} (phân bón hợp pháp), {@code VG-PB-03} (hồ sơ/nhật ký bón phân >= 2 đợt).</li>
+     *     <li>{@code VG-TV-*} (Thuốc BVTV): {@code VG-TV-01} (thuốc trong danh mục), {@code VG-TV-02} (sổ nhật ký phun thuốc), {@code VG-TV-04} (thu gom vỏ bao bì thuốc).</li>
+     *     <li>{@code VG-AT-*} (An toàn môi trường): {@code VG-AT-04} (xử lý rác thải nguy hại & nước súc rửa thiết bị).</li>
+     *     <li>{@code VG-TH-*} (Thu hoạch): {@code VG-TH-01} (kiểm soát thời gian cách ly PHI >= 14 ngày).</li>
+     *     <li>{@code VG-HS-*} (Hồ sơ & nhân sự): {@code VG-HS-01}, {@code VG-HS-02} (đào tạo/tập huấn), {@code VG-HS-05} (nhật ký canh tác >= 5 hoạt động), {@code VG-HS-06} (lưu trữ >= 24 tháng).</li>
+     *     <li>{@code VG-TX-*} (Truy xuất nguồn gốc): {@code VG-TX-01} (mã QR/lô phân biệt VietGAP), {@code VG-TX-02} (mã lô thu hoạch), {@code VG-TX-03} (cân bằng khối lượng Mass Balance).</li>
+     * </ul>
+     * Các tiêu chí không đủ dữ liệu tự động hoặc không nằm trong danh sách trên sẽ giữ nguyên trạng thái hiện tại để người dùng tự đánh giá.
+     *
+     * @param result thực thể {@link ChecklistResult} sẽ được cập nhật trạng thái, ghi chú và tham chiếu minh chứng
+     * @param farmId ID trang trại đang đánh giá
+     * @param season mùa vụ liên quan (có thể {@code null})
+     * @param block  lô đất cụ thể (có thể {@code null} nếu đánh giá toàn trang trại)
+     */
     private void evaluateRuleAutomatically(ChecklistResult result, Integer farmId, CropSeason season, Block block) {
         String code = result.getRuleCode();
         if (code == null) return;
 
+        // Mốc thời gian 365 ngày (12 tháng) trước thời điểm hiện tại để kiểm tra hiệu lực phiếu kiểm nghiệm đất & nước
         Instant oneYearAgo = Instant.now().minus(365, ChronoUnit.DAYS);
 
         switch (code) {
             case "VG-NL-01" -> {
-                // Kiểm tra Đất & Nước trong 12 tháng và có phiếu xét nghiệm Lab
+                // Nhóm VG-NL (Đất & Nước): Kiểm tra phiếu kiểm nghiệm Đất (theo lô nếu có, ngược lại theo trang trại) và Nước tưới trong vòng 12 tháng
                 List<SoilAssessment> soils = block != null
                         ? soilAssessmentRepository.findByBlockIdOrderByAssessedAtDesc(block.getId())
                         : soilAssessmentRepository.findByFarmIdOrderByAssessedAtDesc(farmId);
@@ -484,6 +708,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
                 boolean waterValid = waters != null && !waters.isEmpty() && waters.get(0).getAssessedAt().isAfter(oneYearAgo);
 
                 if (soilValid && waterValid) {
+                    // Cả mẫu đất và mẫu nước gần nhất đều còn hiệu lực trong 12 tháng -> đánh giá ĐẠT và gắn minh chứng SOIL_ASSESSMENT
                     SoilAssessment s = soils.get(0);
                     WaterAssessment w = waters.get(0);
                     boolean hasLabReport = (s.getLabTestReportUrl() != null && !s.getLabTestReportUrl().isBlank())
@@ -500,14 +725,17 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
                     result.setEvidenceReferenceType("SOIL_ASSESSMENT");
                     result.setEvidenceReferenceId(s.getId());
                 } else if (!soilValid && !waterValid) {
+                    // Thiếu cả phiếu kiểm nghiệm đất và nước hợp lệ -> KHÔNG ĐẠT
                     result.setResultStatus("fail");
                     result.setIsAutoEvaluated(true);
                     result.setNotes("CẢNH BÁO: Chưa có kết quả kiểm nghiệm Đất và Nước tưới hợp lệ trong thời hạn quy định.");
                 } else if (!soilValid) {
+                    // Chỉ thiếu phiếu kiểm nghiệm mẫu đất trong 12 tháng -> KHÔNG ĐẠT
                     result.setResultStatus("fail");
                     result.setIsAutoEvaluated(true);
                     result.setNotes("CẢNH BÁO: Thiếu phiếu kiểm nghiệm mẫu Đất/giá thể trong vòng 12 tháng.");
                 } else {
+                    // Chỉ thiếu phiếu phân tích mẫu nước tưới trong 12 tháng -> KHÔNG ĐẠT
                     result.setResultStatus("fail");
                     result.setIsAutoEvaluated(true);
                     result.setNotes("CẢNH BÁO: Thiếu kết quả phân tích mẫu Nước tưới trong vòng 12 tháng.");
@@ -515,7 +743,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             }
 
             case "VG-NL-03" -> {
-                // Kiểm tra nguồn gốc giống cây trồng (Lot number / chứng từ)
+                // Nhóm VG-NL (Giống cây trồng): Kiểm tra nguồn gốc giống (Lot number / chứng từ) từ nhật ký vật tư mùa vụ hoặc danh mục cây trồng của vụ
                 if (season != null && materialUsageRepository != null) {
                     List<MaterialUsage> seedUsages = materialUsageRepository.findByFarmingActivityCropSeasonId(season.getId())
                             .stream()
@@ -528,6 +756,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
                             .toList();
 
                     if (!seedUsages.isEmpty()) {
+                        // Có ghi nhận sử dụng vật tư giống trong mùa vụ -> ĐẠT, gắn minh chứng MATERIAL
                         Material seedMat = seedUsages.get(0).getMaterial();
                         result.setResultStatus("pass");
                         result.setIsAutoEvaluated(true);
@@ -537,6 +766,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
                         result.setEvidenceReferenceType("MATERIAL");
                         result.setEvidenceReferenceId(seedMat.getId());
                     } else if (season.getCropCategory() != null) {
+                        // Fallback: mùa vụ đã khai báo chủng loại cây trồng -> ĐẠT
                         result.setResultStatus("pass");
                         result.setIsAutoEvaluated(true);
                         result.setNotes(String.format("Mùa vụ gieo trồng chủng loại: %s (Hồ sơ cây giống đã được xác thực).", season.getCropCategory().getCategoryName()));
@@ -545,10 +775,11 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             }
 
             case "VG-CS-01" -> {
-                // Kho/bể chứa phân bón, thuốc BVTV riêng biệt
+                // Nhóm VG-CS (Cơ sở hạ tầng): Kiểm tra kho/bể chứa phân bón, thuốc BVTV riêng biệt
                 if (warehouseRepository != null) {
                     List<Warehouse> warehouses = warehouseRepository.findByFarmIdOrderByWarehouseNameAsc(farmId);
                     if (warehouses != null && !warehouses.isEmpty()) {
+                        // Kiểm tra xem trang trại có kho chuyên dụng (thuốc BVTV / phân bón) theo loại hoặc tên kho không
                         boolean hasSpecialized = warehouses.stream().anyMatch(w ->
                                 "kho_thuoc_bvtv".equalsIgnoreCase(w.getWarehouseType()) ||
                                 "kho_phan_bon".equalsIgnoreCase(w.getWarehouseType()) ||
@@ -573,10 +804,11 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             }
 
             case "VG-CS-03" -> {
-                // Thiết bị, dụng cụ sản xuất/sơ chế được vệ sinh định kỳ
+                // Nhóm VG-CS (Thiết bị): Kiểm tra nhật ký vệ sinh, bảo dưỡng định kỳ thiết bị/dụng cụ sản xuất
                 if (equipmentMaintenanceLogRepository != null) {
                     List<EquipmentMaintenanceLog> logs = equipmentMaintenanceLogRepository.findByFarmIdOrderByActionDateDescIdDesc(farmId);
                     if (logs != null && !logs.isEmpty()) {
+                        // Dựa trên lượt bảo dưỡng gần nhất: chỉ ĐẠT nếu thiết bị không bị đánh dấu isSafeForUse = false
                         EquipmentMaintenanceLog latest = logs.get(0);
                         boolean safe = !Boolean.FALSE.equals(latest.getIsSafeForUse());
                         result.setResultStatus(safe ? "pass" : "fail");
@@ -593,7 +825,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             }
 
             case "VG-CS-04" -> {
-                // Sơ đồ vùng sản xuất được cập nhật
+                // Nhóm VG-CS (Sơ đồ vùng trồng): Kiểm tra trang trại đã tải lên ảnh sơ đồ mặt bằng hoặc khai báo tọa độ ranh giới số hóa
                 Farm farm = farmRepository.findById(farmId).orElse(null);
                 if (farm != null && farm.getFarmMapUrl() != null && !farm.getFarmMapUrl().isBlank()) {
                     result.setResultStatus("pass");
@@ -611,7 +843,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             }
 
             case "VG-PB-01" -> {
-                // Chỉ sử dụng phân bón được phép, có nhãn mác rõ ràng
+                // Nhóm VG-PB (Phân bón): Kiểm tra có ghi nhận sử dụng phân bón hợp pháp trong danh mục vật tư của mùa vụ
                 if (season != null && materialUsageRepository != null) {
                     List<MaterialUsage> fertUsages = materialUsageRepository.findByFarmingActivityCropSeasonId(season.getId())
                             .stream()
@@ -633,7 +865,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             }
 
             case "VG-PB-03" -> {
-                // Có kế hoạch và hồ sơ sử dụng phân bón
+                // Nhóm VG-PB (Hồ sơ phân bón): Kiểm tra nhật ký bón phân có tối thiểu 2 đợt ghi chép trong mùa vụ
                 if (season != null && materialUsageRepository != null) {
                     long fertCount = materialUsageRepository.findByFarmingActivityCropSeasonId(season.getId())
                             .stream()
@@ -653,7 +885,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             }
 
             case "VG-TV-01" -> {
-                // Thuốc BVTV được mua đúng nguồn, trong danh mục
+                // Nhóm VG-TV (Thuốc BVTV): Kiểm tra nguồn gốc thuốc BVTV trong danh mục được phép (hoặc canh tác không dùng thuốc hóa học)
                 if (season != null && materialUsageRepository != null) {
                     List<MaterialUsage> pestUsages = materialUsageRepository.findByFarmingActivityCropSeasonId(season.getId())
                             .stream()
@@ -680,7 +912,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             }
 
             case "VG-TV-02" -> {
-                // Có sổ ghi chép chi tiết về loại thuốc, ngày phun, người phun
+                // Nhóm VG-TV (Nhật ký phun thuốc): Kiểm tra có ghi chép chi tiết các đợt phun thuốc BVTV trong nhật ký hoạt động
                 if (season != null) {
                     List<FarmingActivity> sprayActivities = farmingActivityRepository.findAll((root, query, cb) ->
                             cb.and(
@@ -709,7 +941,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             }
 
             case "VG-TV-04" -> {
-                // Thu gom, xử lý vỏ bao bì thuốc đúng quy định
+                // Nhóm VG-TV (Vỏ bao bì thuốc BVTV): Kiểm tra nhật ký thu gom, lưu trữ hoặc bàn giao đơn vị xử lý vỏ bao bì thuốc
                 if (hazardousWasteLogRepository != null) {
                     List<HazardousWasteLog> wasteLogs = hazardousWasteLogRepository.findByFarmIdOrderByCollectionDateDescIdDesc(farmId);
                     if (wasteLogs != null && !wasteLogs.isEmpty()) {
@@ -728,7 +960,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             }
 
             case "VG-AT-04" -> {
-                // Có thu gom, xử lý rác thải, nước thải đúng quy định
+                // Nhóm VG-AT (An toàn môi trường): Kiểm tra có hồ sơ thu gom rác thải nguy hại hoặc vệ sinh thiết bị xử lý nước súc rửa
                 List<HazardousWasteLog> wasteLogs = hazardousWasteLogRepository != null
                         ? hazardousWasteLogRepository.findByFarmIdOrderByCollectionDateDescIdDesc(farmId)
                         : List.of();
@@ -742,6 +974,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
                     result.setIsAutoEvaluated(true);
                     result.setNotes(String.format("ĐẠT CHUẨN: Hệ thống ghi nhận %d hồ sơ thu gom rác thải nguy hại và %d lượt vệ sinh thiết bị có xử lý nước súc rửa đúng quy định.",
                             wasteCount, maintCount));
+                    // Ưu tiên gắn minh chứng rác thải nguy hại nếu có, ngược lại gắn minh chứng bảo dưỡng thiết bị
                     if (wasteCount > 0) {
                         result.setEvidenceReferenceType("HAZARDOUS_WASTE");
                         result.setEvidenceReferenceId(wasteLogs.get(0).getId());
@@ -753,7 +986,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             }
 
             case "VG-TH-01" -> {
-                // Kiểm tra thời gian cách ly thuốc BVTV (PHI)
+                // Nhóm VG-TH (Thu hoạch): Kiểm tra thời gian cách ly thuốc BVTV (PHI >= 14 ngày) giữa lần phun cuối và ngày thu hoạch đầu tiên
                 if (season != null) {
                     List<FarmingActivity> activities = farmingActivityRepository.findAll((root, query, cb) ->
                             cb.and(
@@ -767,14 +1000,17 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
                     );
 
                     if (activities.isEmpty()) {
+                        // Không phát sinh phun thuốc trong vụ -> ĐẠT tuyệt đối
                         result.setResultStatus("pass");
                         result.setIsAutoEvaluated(true);
                         result.setNotes("Vụ mùa không ghi nhận sử dụng thuốc BVTV hóa học độc hại (An toàn tuyệt đối).");
                     } else {
+                        // Lấy ngày thực hiện của lần phun thuốc gần nhất (theo múi giờ Việt Nam)
                         activities.sort(Comparator.comparing(FarmingActivity::getPerformedAt).reversed());
                         FarmingActivity lastSpray = activities.get(0);
                         LocalDate sprayDate = lastSpray.getPerformedAt().atZone(ZoneId.of("Asia/Ho_Chi_Minh")).toLocalDate();
 
+                        // Xác định mốc ngày thu hoạch đầu tiên (ưu tiên bản ghi thu hoạch thực tế, fallback sang ngày kết thúc vụ dự kiến)
                         List<HarvestRecord> harvests = harvestRecordRepository.findByCropSeasonId(season.getId());
                         LocalDate harvestDate = null;
                         if (!harvests.isEmpty()) {
@@ -784,6 +1020,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
                             harvestDate = season.getEndDate();
                         }
 
+                        // Đối chiếu khoảng cách ngày cách ly với ngưỡng quy chuẩn tối thiểu 14 ngày
                         if (harvestDate != null) {
                             long days = ChronoUnit.DAYS.between(sprayDate, harvestDate);
                             if (days >= 14) {
@@ -805,7 +1042,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             }
 
             case "VG-HS-01" -> {
-                // Kiểm tra người quản lý có chứng chỉ VietGAP/ATTP
+                // Nhóm VG-HS (Hồ sơ & Nhân sự): Kiểm tra người quản lý có hồ sơ/chứng chỉ tập huấn VietGAP/ATTP
                 List<TrainingRecord> trainings = trainingRecordRepository.findByFarmIdOrderByTrainingDateDesc(farmId);
                 if (trainings != null && !trainings.isEmpty()) {
                     TrainingRecord tr = trainings.get(0);
@@ -819,7 +1056,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             }
 
             case "VG-HS-02" -> {
-                // Công nhân được tập huấn phù hợp
+                // Nhóm VG-HS (Hồ sơ & Nhân sự): Kiểm tra công nhân trực tiếp canh tác đã được tập huấn VietGAP & an toàn lao động
                 List<TrainingRecord> trainings = trainingRecordRepository.findByFarmIdOrderByTrainingDateDesc(farmId);
                 if (trainings != null && !trainings.isEmpty()) {
                     result.setResultStatus("pass");
@@ -831,7 +1068,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             }
 
             case "VG-HS-05" -> {
-                // Kiểm tra ghi chép nhật ký đầy đủ
+                // Nhóm VG-HS (Ghi chép nhật ký): Kiểm tra mùa vụ đã ghi chép đầy đủ tối thiểu 5 hoạt động canh tác điện tử
                 if (season != null) {
                     long count = farmingActivityRepository.countByCropSeasonId(season.getId());
                     if (count >= 5) {
@@ -843,14 +1080,14 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             }
 
             case "VG-HS-06" -> {
-                // Hồ sơ lưu trữ tối thiểu 24 tháng (TCVN 11892-1:2026)
+                // Nhóm VG-HS (Lưu trữ hồ sơ): Mặc định ĐẠT vì hệ thống MyCropDiary lưu trữ đám mây vĩnh viễn (>= 24 tháng theo TCVN 11892-1:2026)
                 result.setResultStatus("pass");
                 result.setIsAutoEvaluated(true);
                 result.setNotes("Hệ thống điện toán đám mây MyCropDiary lưu trữ dữ liệu nhật ký, vật tư, thu hoạch và kiểm nghiệm vĩnh viễn (đáp ứng yêu cầu tối thiểu 24 tháng theo VietGAP 2026).");
             }
 
             case "VG-TX-01" -> {
-                // Phân biệt rõ sản phẩm VietGAP và không VietGAP
+                // Nhóm VG-TX (Truy xuất nguồn gốc): Kiểm tra phân biệt rõ sản phẩm VietGAP qua mã QR truy xuất hoặc mã lô thu hoạch
                 if (season != null) {
                     List<HarvestRecord> harvests = harvestRecordRepository.findByCropSeasonId(season.getId());
                     if (!harvests.isEmpty()) {
@@ -869,7 +1106,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             }
 
             case "VG-TX-02" -> {
-                // Kiểm tra mã số vùng trồng và mã lô thu hoạch (Lot ID)
+                // Nhóm VG-TX (Mã lô thu hoạch): Kiểm tra đã phát sinh nhật ký thu hoạch và mã lô (Lot ID) cho các đợt thu hoạch
                 if (season != null) {
                     List<HarvestRecord> harvests = harvestRecordRepository.findByCropSeasonId(season.getId());
                     if (!harvests.isEmpty()) {
@@ -883,10 +1120,11 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             }
 
             case "VG-TX-03" -> {
-                // Xử lý sản phẩm không đạt chất lượng / Cân bằng khối lượng (Mass Balance 2026)
+                // Nhóm VG-TX (Cân bằng khối lượng - Mass Balance 2026): Tổng hợp sản lượng đạt chuẩn và sản lượng loại bỏ/tiêu hủy minh bạch
                 if (season != null) {
                     List<HarvestRecord> harvests = harvestRecordRepository.findByCropSeasonId(season.getId());
                     if (!harvests.isEmpty()) {
+                        // Cộng dồn tổng khối lượng thu hoạch đạt chuẩn và tổng khối lượng loại bỏ trên tất cả các đợt thu hoạch của vụ
                         BigDecimal totalHarvested = harvests.stream()
                                 .map(h -> h.getQuantity() != null ? h.getQuantity() : BigDecimal.ZERO)
                                 .reduce(BigDecimal.ZERO, BigDecimal::add);
@@ -907,6 +1145,19 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
         }
     }
 
+    /**
+     * Xác định thành viên phụ trách đợt kiểm tra checklist.
+     * <p>
+     * Nếu {@code assignedToMemberId} được truyền lên, kiểm tra thành viên tồn tại và thuộc đúng trang trại;
+     * ngược lại tự động lấy thành viên đang hoạt động ({@code active}) ứng với {@code currentUserId}.
+     *
+     * @param farmId             ID trang trại
+     * @param currentUserId      ID người dùng hiện tại
+     * @param assignedToMemberId ID thành viên được chỉ định phụ trách (có thể {@code null})
+     * @return đối tượng {@link FarmMember} phụ trách, hoặc {@code null} nếu không tìm thấy thành viên mặc định
+     * @throws ResourceNotFoundException nếu không tìm thấy thành viên theo {@code assignedToMemberId}
+     * @throws BadRequestException       nếu thành viên chỉ định không thuộc trang trại {@code farmId}
+     */
     private FarmMember resolveAssignedMember(Integer farmId, Integer currentUserId, Integer assignedToMemberId) {
         if (assignedToMemberId != null) {
             FarmMember m = farmMemberRepository.findById(assignedToMemberId)
@@ -919,6 +1170,13 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
         return farmMemberRepository.findByFarmIdAndUserIdAndStatus(farmId, currentUserId, "active").orElse(null);
     }
 
+    /**
+     * Kiểm tra đợt kiểm tra ({@link ChecklistRun}) có thuộc đúng trang trại {@code farmId} hay không.
+     *
+     * @param run    đợt kiểm tra cần kiểm tra
+     * @param farmId ID trang trại kỳ vọng
+     * @throws BadRequestException nếu đợt kiểm tra thuộc về một trang trại khác
+     */
     private void validateRunBelongsToFarm(ChecklistRun run, Integer farmId) {
         Integer runFarmId = getRunFarmId(run);
         if (runFarmId != null && !runFarmId.equals(farmId)) {
@@ -926,6 +1184,13 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
         }
     }
 
+    /**
+     * Trích xuất {@code farmId} gắn với một {@link ChecklistRun} theo thứ tự ưu tiên:
+     * trực tiếp từ {@code run.getFarm()} -> từ {@code checklistRule.getFarm()} -> từ {@code cropSeason.getFarm()}.
+     *
+     * @param run đợt kiểm tra cần lấy ID trang trại
+     * @return ID trang trại tương ứng, hoặc {@code null} nếu không xác định được
+     */
     private Integer getRunFarmId(ChecklistRun run) {
         if (run.getFarm() != null) return run.getFarm().getId();
         if (run.getChecklistRule() != null && run.getChecklistRule().getFarm() != null) {
@@ -937,9 +1202,21 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
         return null;
     }
 
+    /**
+     * Xác định chuỗi phiên bản bộ tiêu chí checklist hiện hành (định dạng {@code "V<số>"}, ví dụ {@code "V1"}, {@code "V2"})
+     * để lưu vết vào {@code checklistVersion} của đợt đánh giá.
+     * <p>
+     * Lấy giá trị lớn nhất giữa phiên bản Master cao nhất trong hệ thống và {@code versionNumber}
+     * của các quy tắc đang chạy; nếu chưa có hoặc nhỏ hơn 1 thì mặc định là {@code "V1"}.
+     *
+     * @param rules danh sách các quy tắc đang được áp dụng cho đợt kiểm tra
+     * @return chuỗi phiên bản bộ tiêu chí (tối thiểu là {@code "V1"})
+     */
     private String resolveCurrentChecklistVersion(List<ChecklistRule> rules) {
+        // Lấy số phiên bản cao nhất từ bộ tiêu chí Master toàn hệ thống
         Integer maxVersion = checklistRuleRepository.findMaxSystemMasterVersion();
         int version = (maxVersion != null && maxVersion > 0) ? maxVersion : 0;
+        // So sánh thêm với versionNumber của từng rule cụ thể đang chạy để chọn phiên bản mới nhất
         if (rules != null) {
             for (ChecklistRule r : rules) {
                 if (r != null && r.getVersionNumber() != null && r.getVersionNumber() > version) {
@@ -947,6 +1224,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
                 }
             }
         }
+        // Đảm bảo phiên bản tối thiểu là 1 ("V1")
         if (version < 1) {
             version = 1;
         }
