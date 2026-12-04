@@ -96,6 +96,9 @@ CREATE TABLE [FarmRegistration] (
     version BIGINT NOT NULL DEFAULT 0,
     created_at DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()
 );
+CREATE UNIQUE INDEX uq_farm_reg_resulting_farm
+    ON [FarmRegistration](resulting_farm_id)
+    WHERE resulting_farm_id IS NOT NULL;
 
 CREATE TABLE [FarmMember] (
     farm_member_id INT IDENTITY(1,1) PRIMARY KEY,
@@ -388,6 +391,7 @@ CREATE TABLE [InputPurchase] (
     created_at DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()
 );
 
+-- Note: Business rule enforces 1..* items per InputPurchase at the service layer
 CREATE TABLE [InputPurchaseItem] (
     purchase_item_id INT IDENTITY(1,1) PRIMARY KEY,
     input_purchase_id INT NOT NULL REFERENCES [InputPurchase](input_purchase_id) ON DELETE NO ACTION,
@@ -452,7 +456,7 @@ CREATE TABLE [Expense] (
 CREATE TABLE [HarvestRecord] (
     harvest_record_id INT IDENTITY(1,1) PRIMARY KEY,
     farm_id INT NOT NULL REFERENCES [Farm](farm_id) ON DELETE NO ACTION,
-    crop_season_id INT REFERENCES [CropSeason](crop_season_id) ON DELETE NO ACTION,
+    crop_season_id INT NOT NULL REFERENCES [CropSeason](crop_season_id) ON DELETE NO ACTION,
     block_id INT REFERENCES [Block](block_id) ON DELETE NO ACTION,
     farming_activity_id INT REFERENCES [FarmingActivity](farming_activity_id) ON DELETE NO ACTION,
     recorded_by INT REFERENCES [FarmMember](farm_member_id) ON DELETE NO ACTION,
@@ -503,7 +507,7 @@ CREATE TABLE [ChecklistRule] (
 CREATE TABLE [ChecklistRun] (
     checklist_run_id INT IDENTITY(1,1) PRIMARY KEY,
     checklist_rule_id INT REFERENCES [ChecklistRule](checklist_rule_id) ON DELETE NO ACTION,
-    farm_id INT REFERENCES [Farm](farm_id) ON DELETE NO ACTION,
+    farm_id INT NOT NULL REFERENCES [Farm](farm_id) ON DELETE NO ACTION,
     crop_season_id INT REFERENCES [CropSeason](crop_season_id) ON DELETE NO ACTION,
     block_id INT REFERENCES [Block](block_id) ON DELETE NO ACTION,
     assigned_to INT REFERENCES [FarmMember](farm_member_id) ON DELETE NO ACTION,
@@ -654,7 +658,7 @@ CREATE TABLE [AIFeedback] (
     rating SMALLINT CHECK (rating BETWEEN 1 AND 5),
     feedback_text NVARCHAR(MAX),
     created_at DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME(),
-    UNIQUE (ai_message_id, user_id)
+    UNIQUE (ai_message_id)
 );
 
 CREATE TABLE [AIFeedbackReply] (
