@@ -9,9 +9,11 @@ import com.mycropdiary.api.exception.BadRequestException;
 import com.mycropdiary.api.exception.ResourceNotFoundException;
 import com.mycropdiary.api.repository.FarmRepository;
 import com.mycropdiary.api.repository.cultivation.AssessmentCriterionRepository;
+import com.mycropdiary.api.repository.cultivation.InternalAssessmentItemRepository;
 import com.mycropdiary.api.mapper.VietGapCriterionMapper;
 import com.mycropdiary.api.service.cultivation.VietGapCriterionService;
 import com.mycropdiary.api.util.FarmAccessGuard;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -40,21 +42,32 @@ public class VietGapCriterionServiceImpl implements VietGapCriterionService {
     private final FarmRepository farmRepository;
     /** Thành phần kiểm tra quyền truy cập và quyền chủ sở hữu trang trại. */
     private final FarmAccessGuard accessGuard;
+    /** Repository kiểm tra lịch sử chấm điểm nội bộ để bảo toàn dữ liệu khi xóa tiêu chí. */
+    private final InternalAssessmentItemRepository internalAssessmentItemRepository;
 
     /**
-     * Khởi tạo {@link VietGapCriterionServiceImpl} với các dependency cần thiết.
-     *
-     * @param criterionRepository repository quản lý tiêu chí đánh giá
-     * @param farmRepository      repository quản lý trang trại
-     * @param accessGuard         bộ kiểm tra phân quyền trang trại
+     * Khởi tạo đầy đủ {@link VietGapCriterionServiceImpl} với các dependency cần thiết.
+     */
+    @Autowired
+    public VietGapCriterionServiceImpl(
+            AssessmentCriterionRepository criterionRepository,
+            FarmRepository farmRepository,
+            FarmAccessGuard accessGuard,
+            @Autowired(required = false) InternalAssessmentItemRepository internalAssessmentItemRepository) {
+        this.criterionRepository = criterionRepository;
+        this.farmRepository = farmRepository;
+        this.accessGuard = accessGuard;
+        this.internalAssessmentItemRepository = internalAssessmentItemRepository;
+    }
+
+    /**
+     * Constructor tương thích ngược không kèm {@link InternalAssessmentItemRepository}.
      */
     public VietGapCriterionServiceImpl(
             AssessmentCriterionRepository criterionRepository,
             FarmRepository farmRepository,
             FarmAccessGuard accessGuard) {
-        this.criterionRepository = criterionRepository;
-        this.farmRepository = farmRepository;
-        this.accessGuard = accessGuard;
+        this(criterionRepository, farmRepository, accessGuard, null);
     }
 
     /**
@@ -132,9 +145,9 @@ public class VietGapCriterionServiceImpl implements VietGapCriterionService {
         Farm farm = farmRepository.findById(farmId)
                 .orElseThrow(() -> new ResourceNotFoundException("Trang trại không tồn tại"));
 
-        // Bước 3: Chuẩn hóa tên tiêu chí và kiểm tra trùng lặp trong phạm vi trang trại
+        // Bước 3: Chuẩn hóa tên tiêu chí và kiểm tra trùng lặp không phân biệt hoa thường trong phạm vi trang trại (BR-84)
         String name = request.criterionName().trim();
-        if (criterionRepository.existsByFarmIdAndCriterionName(farmId, name)) {
+        if (criterionRepository.existsByFarmIdAndCriterionNameIgnoreCase(farmId, name)) {
             throw new BadRequestException("Tiêu chuẩn đánh giá '" + name + "' đã tồn tại trong trang trại");
         }
 
@@ -225,7 +238,7 @@ public class VietGapCriterionServiceImpl implements VietGapCriterionService {
         // Bước 3: Duyệt từng tiêu chí mẫu, chỉ lưu những tiêu chí chưa tồn tại trong trang trại
         List<AssessmentCriterion> savedList = new ArrayList<>();
         for (StandardCriterionDef def : defaults) {
-            if (!criterionRepository.existsByFarmIdAndCriterionName(farmId, def.title())) {
+            if (!criterionRepository.existsByFarmIdAndCriterionNameIgnoreCase(farmId, def.title())) {
                 String fullDesc = def.desc() + "\n[Phương pháp đánh giá]: " + def.method();
                 AssessmentCriterion c = new AssessmentCriterion(farm, def.title(), fullDesc, new BigDecimal("100.00"), true);
                 savedList.add(criterionRepository.save(c));
@@ -258,7 +271,7 @@ public class VietGapCriterionServiceImpl implements VietGapCriterionService {
         if (request.criterionName() != null && !request.criterionName().trim().isEmpty()) {
             String newName = request.criterionName().trim();
             if (!newName.equalsIgnoreCase(criterion.getCriterionName()) &&
-                    criterionRepository.existsByFarmIdAndCriterionName(criterion.getFarm().getId(), newName)) {
+                    criterionRepository.existsByFarmIdAndCriterionNameIgnoreCase(criterion.getFarm().getId(), newName)) {
                 throw new BadRequestException("Tiêu chuẩn '" + newName + "' đã tồn tại trong trang trại");
             }
             criterion.setCriterionName(newName);
@@ -303,6 +316,13 @@ public class VietGapCriterionServiceImpl implements VietGapCriterionService {
 
         // Chỉ chủ trang trại mới có quyền xóa tiêu chí
         accessGuard.requireFarmOwner(currentUserId, criterion.getFarm().getId());
+
+        // Bảo toàn lịch sử đánh giá nội bộ: cấm xóa cứng nếu tiêu chí đã từng được chấm điểm
+        if (internalAssessmentItemRepository != null
+                && internalAssessmentItemRepository.existsByAssessmentCriterionId(criterionId)) {
+            throw new BadRequestException("Tiêu chí này đã được sử dụng trong lịch sử đánh giá nội bộ nên không thể xóa. Vui lòng chuyển sang trạng thái Ngừng áp dụng để bảo toàn dữ liệu.");
+        }
+
         criterionRepository.delete(criterion);
     }
 

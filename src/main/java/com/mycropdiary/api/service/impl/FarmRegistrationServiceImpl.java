@@ -192,6 +192,12 @@ public class FarmRegistrationServiceImpl implements FarmRegistrationService {
         // Xác minh tài khoản người nộp đơn hợp lệ và đang hoạt động
         User applicantUser = validateAndGetActiveUser(currentUserId);
 
+        // BR-40: Vĩ độ và kinh độ phải được cung cấp cùng nhau hoặc cùng bỏ trống
+        if ((request.latitude() == null) != (request.longitude() == null)) {
+            throw new com.mycropdiary.api.exception.BadRequestException(
+                    "Vĩ độ (latitude) và kinh độ (longitude) phải được cung cấp cùng nhau hoặc cùng bỏ trống (BR-40).");
+        }
+
         // Kiểm tra tính hợp lệ hình học của vùng ranh giới trang trại nếu người dùng có khoanh vùng trên bản đồ
         if (request.boundaryCoordinates() != null && !request.boundaryCoordinates().isBlank()) {
             double areaM2 = com.mycropdiary.api.util.GeoAreaUtils.calculatePolygonAreaM2(request.boundaryCoordinates());

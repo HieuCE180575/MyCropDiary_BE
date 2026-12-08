@@ -307,10 +307,19 @@ public class InputPurchaseServiceImpl implements InputPurchaseService {
             BigDecimal newTotal = BigDecimal.ZERO;
             List<InputPurchaseItem> newItems = new ArrayList<>();
 
-            // Bước C: Lưu từng dòng vật tư mới, cộng lại tồn kho và tính lại tổng tiền hóa đơn
+            // Bước C: Lưu từng dòng vật tư mới (hỗ trợ cả materialId hoặc tạo nhanh theo tên), kiểm tra thuộc cùng nông trại (BR-80), cộng lại tồn kho và tính lại tổng tiền hóa đơn
             for (PurchaseItemReqDTO itemReq : request.items()) {
-                Material material = materialRepository.findById(itemReq.materialId())
-                        .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy vật tư ID: " + itemReq.materialId()));
+                Material material = resolveOrCreateMaterial(purchase.getFarm(), itemReq);
+                if (material.getFarm() != null && !farmId.equals(material.getFarm().getId())) {
+                    throw new BadRequestException("Vật tư ID " + material.getId() + " không thuộc trang trại này (BR-80).");
+                }
+                if (itemReq.warehouseId() != null && warehouseRepository != null) {
+                    Warehouse wh = warehouseRepository.findById(itemReq.warehouseId())
+                            .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy kho hàng ID: " + itemReq.warehouseId()));
+                    if (wh.getFarm() != null && !farmId.equals(wh.getFarm().getId())) {
+                        throw new BadRequestException("Kho hàng ID " + itemReq.warehouseId() + " không thuộc trang trại này (BR-80).");
+                    }
+                }
 
                 InputPurchaseItem item = new InputPurchaseItem(
                         purchase,

@@ -101,6 +101,35 @@ public class GlobalExHandler {
         return ApiResp.error("Dung lượng tập tin vượt quá giới hạn tối đa cho phép (15MB).");
     }
 
+    @ExceptionHandler(jakarta.validation.ConstraintViolationException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    ApiResp<Void> handleConstraintViolation(jakarta.validation.ConstraintViolationException exception) {
+        String message = exception.getConstraintViolations().stream()
+                .findFirst()
+                .map(v -> v.getMessage())
+                .orElse("Tham số yêu cầu không hợp lệ.");
+        return ApiResp.error(message);
+    }
+
+    @ExceptionHandler(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    ApiResp<Void> handleTypeMismatch(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException exception) {
+        return ApiResp.error("Tham số '" + exception.getName() + "' không đúng định dạng dữ liệu.");
+    }
+
+    @ExceptionHandler(org.springframework.web.bind.MissingServletRequestParameterException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    ApiResp<Void> handleMissingParam(org.springframework.web.bind.MissingServletRequestParameterException exception) {
+        return ApiResp.error("Thiếu tham số bắt buộc: " + exception.getParameterName());
+    }
+
+    @ExceptionHandler(org.springframework.dao.DataIntegrityViolationException.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    ApiResp<Void> handleDataIntegrityViolation(org.springframework.dao.DataIntegrityViolationException exception) {
+        log.warn("Data integrity violation: {}", exception.getMostSpecificCause().getMessage());
+        return ApiResp.error("Dữ liệu bị trùng lặp hoặc vi phạm ràng buộc toàn vẹn cơ sở dữ liệu.");
+    }
+
     // [AI_CHANGE] Bắt mọi exception không xác định để không lộ stack trace ra client
     @ExceptionHandler(Exception.class)
     @ResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR)

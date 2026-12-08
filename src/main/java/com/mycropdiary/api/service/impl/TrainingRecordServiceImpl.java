@@ -104,6 +104,9 @@ public class TrainingRecordServiceImpl implements TrainingRecordService {
             if (!organizer.getFarm().getId().equals(farmId)) {
                 throw new BadRequestException("Người tổ chức phải thuộc trang trại này");
             }
+            if (!organizer.isActive()) {
+                throw new BadRequestException("Người tổ chức buổi đào tạo phải là thành viên đang hoạt động (BR-83).");
+            }
         } else {
             organizer = farmMemberRepository.findByFarmIdAndUserIdAndStatus(farmId, currentUserId, "active").orElse(null);
         }
@@ -124,6 +127,9 @@ public class TrainingRecordServiceImpl implements TrainingRecordService {
             for (TrainingAttendeeReqDTO attReq : request.attendees()) {
                 FarmWorker worker = farmWorkerRepository.findById(attReq.farmWorkerId())
                         .orElseThrow(() -> new ResourceNotFoundException("Công nhân id=" + attReq.farmWorkerId() + " không tồn tại"));
+                if (worker.getFarm() != null && !farmId.equals(worker.getFarm().getId())) {
+                    throw new BadRequestException("Công nhân tham dự đào tạo phải thuộc trang trại này (BR-83).");
+                }
 
                 // Mặc định trạng thái điểm danh là "attended" nếu client không truyền
                 TrainingAttendee attendee = new TrainingAttendee(
@@ -247,10 +253,17 @@ public class TrainingRecordServiceImpl implements TrainingRecordService {
             record.setImageUrl(request.imageUrl().trim());
         }
 
-        // Bước 3: Cập nhật người tổ chức nếu có chỉ định mới
+        // Bước 3: Cập nhật người tổ chức nếu có chỉ định mới (BR-83)
+        Integer recordFarmId = record.getFarm().getId();
         if (request.organizedByMemberId() != null) {
             FarmMember organizer = farmMemberRepository.findById(request.organizedByMemberId())
                     .orElseThrow(() -> new ResourceNotFoundException("Thành viên tổ chức không tồn tại"));
+            if (!organizer.getFarm().getId().equals(recordFarmId)) {
+                throw new BadRequestException("Người tổ chức phải thuộc trang trại này");
+            }
+            if (!organizer.isActive()) {
+                throw new BadRequestException("Người tổ chức buổi đào tạo phải là thành viên đang hoạt động (BR-83).");
+            }
             record.setOrganizedBy(organizer);
         }
 
@@ -262,6 +275,9 @@ public class TrainingRecordServiceImpl implements TrainingRecordService {
             for (TrainingAttendeeReqDTO attReq : request.attendees()) {
                 FarmWorker worker = farmWorkerRepository.findById(attReq.farmWorkerId())
                         .orElseThrow(() -> new ResourceNotFoundException("Công nhân id=" + attReq.farmWorkerId() + " không tồn tại"));
+                if (worker.getFarm() != null && !recordFarmId.equals(worker.getFarm().getId())) {
+                    throw new BadRequestException("Công nhân tham dự đào tạo phải thuộc trang trại này (BR-83).");
+                }
 
                 TrainingAttendee attendee = new TrainingAttendee(
                         record,

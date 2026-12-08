@@ -114,7 +114,7 @@ CREATE TABLE [FarmMember] (
 
 CREATE TABLE [FarmWorker] (
     farm_worker_id INT IDENTITY(1,1) PRIMARY KEY,
-    farm_id INT NULL REFERENCES [Farm](farm_id) ON DELETE NO ACTION,
+    farm_id INT NOT NULL REFERENCES [Farm](farm_id) ON DELETE NO ACTION,
     farm_member_id INT NULL REFERENCES [FarmMember](farm_member_id) ON DELETE NO ACTION,
     full_name NVARCHAR(120) NULL,
     phone_number NVARCHAR(30) NULL,
@@ -417,7 +417,7 @@ CREATE TABLE [MaterialUsage] (
     applied_area NUMERIC(12,2),
     applied_area_unit NVARCHAR(20),
     applied_plant_count INT,
-    safety_interval_days INT,
+    safety_interval_days INT CHECK (safety_interval_days >= 0),
     used_at DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME(),
     notes NVARCHAR(MAX),
     image_url NVARCHAR(MAX)
@@ -467,7 +467,8 @@ CREATE TABLE [HarvestRecord] (
     quality_grade NVARCHAR(50),
     image_url NVARCHAR(MAX),
     notes NVARCHAR(MAX),
-    created_at DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()
+    created_at DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT CK_HarvestRecord_Discarded_LTE_Quantity CHECK (discarded_quantity <= quantity)
 );
 
 CREATE TABLE [ProductSale] (
@@ -503,6 +504,11 @@ CREATE TABLE [ChecklistRule] (
     is_active BIT NOT NULL DEFAULT 1,
     created_at DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()
 );
+GO
+CREATE UNIQUE INDEX UQ_ChecklistRule_Farm_Code_Version
+    ON [ChecklistRule](farm_id, rule_code, version_number)
+    WHERE rule_code IS NOT NULL;
+GO
 
 CREATE TABLE [ChecklistRun] (
     checklist_run_id INT IDENTITY(1,1) PRIMARY KEY,
@@ -518,7 +524,7 @@ CREATE TABLE [ChecklistRun] (
     passed_items INT,
     failed_items INT,
     na_items INT,
-    compliance_percent FLOAT,
+    compliance_percent FLOAT CHECK (compliance_percent >= 0 AND compliance_percent <= 100),
     scheduled_at DATETIME2(0),
     completed_at DATETIME2(0),
     created_at DATETIME2(0) NOT NULL DEFAULT SYSUTCDATETIME()

@@ -11,6 +11,7 @@ import com.mycropdiary.api.repository.cultivation.ChecklistRuleRepository;
 import com.mycropdiary.api.repository.knowledge.KnowledgeArticleRepository;
 import com.mycropdiary.api.service.AIAssistantService;
 import com.mycropdiary.api.service.ai.OpenAIService;
+import com.mycropdiary.api.util.FarmAccessGuard;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -70,6 +71,9 @@ public class AIAssistantServiceImpl implements AIAssistantService {
     /** Service tầng tích hợp dùng để gọi LLM (Gemini / OpenAI Chat Completions API). */
     private final OpenAIService openAIService;
 
+    /** Guard kiểm tra quyền thành viên trang trại khi phiên AI có gắn ngữ cảnh {@code farmId} (BR-03). */
+    private final FarmAccessGuard farmAccessGuard;
+
     /**
      * Constructor rút gọn phục vụ Unit Test hoặc kịch bản chạy không có các thành phần RAG/LLM ngoài
      * (khi đó {@code checklistRuleRepository}, {@code knowledgeArticleRepository} và {@code openAIService} sẽ là {@code null},
@@ -87,11 +91,27 @@ public class AIAssistantServiceImpl implements AIAssistantService {
             AIFeedbackRepository feedbackRepository,
             UserRepository userRepository,
             FarmRepository farmRepository) {
-        this(conversationRepository, messageRepository, feedbackRepository, userRepository, farmRepository, null, null, null);
+        this(conversationRepository, messageRepository, feedbackRepository, userRepository, farmRepository, null, null, null, null);
     }
 
     /**
-     * Constructor chính được Spring inject đầy đủ các Repository và {@link OpenAIService}.
+     * Constructor tương thích ngược phục vụ Unit Test không truyền {@link FarmAccessGuard}.
+     */
+    public AIAssistantServiceImpl(
+            AIConversationRepository conversationRepository,
+            AIMessageRepository messageRepository,
+            AIFeedbackRepository feedbackRepository,
+            UserRepository userRepository,
+            FarmRepository farmRepository,
+            ChecklistRuleRepository checklistRuleRepository,
+            KnowledgeArticleRepository knowledgeArticleRepository,
+            OpenAIService openAIService) {
+        this(conversationRepository, messageRepository, feedbackRepository, userRepository, farmRepository,
+                checklistRuleRepository, knowledgeArticleRepository, openAIService, null);
+    }
+
+    /**
+     * Constructor chính được Spring inject đầy đủ các Repository, {@link OpenAIService} và {@link FarmAccessGuard}.
      *
      * @param conversationRepository     Repository phiên hội thoại AI.
      * @param messageRepository          Repository tin nhắn AI.
@@ -101,6 +121,7 @@ public class AIAssistantServiceImpl implements AIAssistantService {
      * @param checklistRuleRepository    Repository tiêu chí đánh giá VietGAP (RAG).
      * @param knowledgeArticleRepository Repository cẩm nang tri thức nông nghiệp (RAG).
      * @param openAIService              Service gọi OpenAI/Gemini API.
+     * @param farmAccessGuard            Guard kiểm tra quyền truy cập trang trại khi có {@code farmId}.
      */
     @Autowired
     public AIAssistantServiceImpl(
@@ -111,7 +132,8 @@ public class AIAssistantServiceImpl implements AIAssistantService {
             FarmRepository farmRepository,
             ChecklistRuleRepository checklistRuleRepository,
             KnowledgeArticleRepository knowledgeArticleRepository,
-            OpenAIService openAIService) {
+            OpenAIService openAIService,
+            @Autowired(required = false) FarmAccessGuard farmAccessGuard) {
         this.conversationRepository = conversationRepository;
         this.messageRepository = messageRepository;
         this.feedbackRepository = feedbackRepository;
@@ -120,6 +142,7 @@ public class AIAssistantServiceImpl implements AIAssistantService {
         this.checklistRuleRepository = checklistRuleRepository;
         this.knowledgeArticleRepository = knowledgeArticleRepository;
         this.openAIService = openAIService;
+        this.farmAccessGuard = farmAccessGuard;
     }
 
     /**
@@ -137,6 +160,10 @@ public class AIAssistantServiceImpl implements AIAssistantService {
         // Kiểm tra tồn tại người dùng tạo hội thoại
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy người dùng ID: " + userId));
+        // BR-03: Nếu có truyền farmId thì bắt buộc xác thực quyền thành viên trang trại trước khi gắn ngữ cảnh
+        if (req.farmId() != null && farmAccessGuard != null) {
+            farmAccessGuard.requireFarmMember(userId, req.farmId());
+        }
         // Nếu có truyền farmId thì tra cứu trang trại để gắn ngữ cảnh RAG cho các câu hỏi về sau (không bắt buộc)
         Farm farm = req.farmId() != null ? farmRepository.findById(req.farmId()).orElse(null) : null;
 
@@ -292,8 +319,13 @@ public class AIAssistantServiceImpl implements AIAssistantService {
             }
         }
 
-        // 3. Bước Retrieval (RAG): Truy vấn các tiêu chí VietGAP (theo trang trại nếu có) và cẩm nang kỹ thuật liên quan tới câu hỏi
-        Integer farmId = conversation.getFarm() != null ? conversation.getFarm().getId() : null;
+        // 3. Bước Retrieval (RAG): Xác thực quyền truy cập trang trại nếu có farmId (BR-03) và truy vấn tiêu chí VietGAP / cẩm nang
+        Integer farmId = req.farmId() != null
+                ? req.farmId()
+                : (conversation.getFarm() != null ? conversation.getFarm().getId() : null);
+        if (farmId != null && farmAccessGuard != null) {
+            farmAccessGuard.requireFarmMember(userId, farmId);
+        }
         List<ChecklistRule> activeRules = getRelevantChecklistRules(farmId, req.question().trim());
         List<KnowledgeArticle> articles = getRelevantArticles(req.question().trim());
 
@@ -512,7 +544,9 @@ public class AIAssistantServiceImpl implements AIAssistantService {
         sb.append("1. Trả lời một cách chuyên nghiệp, dễ hiểu, thực tế và bám sát các tiêu chuẩn VietGAP TCVN 11892-1:2017.\n");
         sb.append("2. Nếu câu hỏi liên quan đến tiêu chí đánh giá ở trên, hãy trích dẫn cụ thể tên tiêu chí và hướng dẫn cách tuân thủ, ghi chép bằng chứng.\n");
         sb.append("3. Luôn nhấn mạnh các nguyên tắc an toàn: Thời gian cách ly an toàn (PHI), nguyên tắc 4 đúng khi dùng phân/thuốc BVTV, kiểm tra nguồn nước/đất, bảo hộ lao động và ghi chép nhật ký canh tác điện tử.\n");
-        sb.append("4. Trình bày rõ ràng theo từng đầu mục 1, 2, 3 có xuống dòng mạch lạc.");
+        sb.append("4. Trình bày rõ ràng theo từng đầu mục 1, 2, 3 có xuống dòng mạch lạc.\n");
+        sb.append("5. Nếu không có nguồn tri thức hoặc tiêu chí đã duyệt đáng tin cậy trong ngữ cảnh trên để trả lời chính xác, hãy nói rõ rằng hệ thống chưa có đủ căn cứ đáng tin cậy để trả lời và TUYỆT ĐỐI KHÔNG tự bịa đặt số liệu, quy định, hướng dẫn sử dụng thuốc hay trích dẫn (BR-17).\n");
+        sb.append("6. TUYỆT ĐỐI KHÔNG đưa ra khuyến nghị liều lượng thuốc bảo vệ thực vật cụ thể trừ khi liều lượng chính xác đó có trong nguồn cẩm nang đã duyệt ở trên và phù hợp với ngữ cảnh người dùng nêu (BR-19).");
 
         return sb.toString();
     }

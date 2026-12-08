@@ -36,13 +36,13 @@ public class ChecklistRuleController {
     @Operation(summary = "Thêm mới quy tắc bảng kiểm (Admin)")
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public ApiResp<ChecklistRuleRespDTO> createChecklistRule(@RequestBody CreateChecklistRuleReqDTO req) {
+    public ApiResp<ChecklistRuleRespDTO> createChecklistRule(@jakarta.validation.Valid @RequestBody CreateChecklistRuleReqDTO req) {
         return ApiResp.ok("Tạo quy tắc bảng kiểm thành công", checklistRuleService.createChecklistRule(req));
     }
 
     @Operation(summary = "Cập nhật quy tắc bảng kiểm (Admin)")
     @PutMapping("/{id}")
-    public ApiResp<ChecklistRuleRespDTO> updateChecklistRule(@PathVariable Integer id, @RequestBody UpdateChecklistRuleReqDTO req) {
+    public ApiResp<ChecklistRuleRespDTO> updateChecklistRule(@PathVariable Integer id, @jakarta.validation.Valid @RequestBody UpdateChecklistRuleReqDTO req) {
         return ApiResp.ok("Cập nhật quy tắc thành công", checklistRuleService.updateChecklistRule(id, req));
     }
 }

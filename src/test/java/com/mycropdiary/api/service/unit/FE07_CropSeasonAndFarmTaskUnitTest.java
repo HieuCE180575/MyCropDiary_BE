@@ -95,7 +95,6 @@ public class FE07_CropSeasonAndFarmTaskUnitTest {
     @SuppressWarnings("unchecked")
     void UTC01_getFarmTasks_validFarm_shouldReturnPaginatedTasks() {
         Pageable pageable = PageRequest.of(0, 10);
-        when(farmTaskRepository.existsByFarmId(1)).thenReturn(true);
         when(farmTaskRepository.findAll(any(Specification.class), eq(pageable)))
                 .thenReturn(new PageImpl<>(List.of(task)));
 

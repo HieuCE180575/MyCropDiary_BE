@@ -179,6 +179,9 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
         Farm farm = farmRepository.findById(farmId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy trang trại ID: " + farmId));
 
+        if (request.cropSeasonId() == null) {
+            throw new BadRequestException("Vui lòng chọn mùa vụ canh tác để khởi tạo đánh giá VietGAP.");
+        }
         CropSeason season = cropSeasonRepository.findById(request.cropSeasonId())
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy mùa vụ ID: " + request.cropSeasonId()));
         if (!season.getFarm().getId().equals(farmId)) {
@@ -249,14 +252,18 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             else if ("not_applicable".equalsIgnoreCase(savedResult.getResultStatus())) naCount++;
         }
 
-        // Bước 8: Cập nhật số liệu tổng hợp và tỷ lệ đạt tuân thủ (loại trừ các mục not_applicable khỏi mẫu số, làm tròn 1 chữ số thập phân)
+        // Bước 8: Cập nhật số liệu tổng hợp và tỷ lệ đạt tuân thủ (BR-88: loại trừ not_applicable; mẫu số = 0 -> null)
         int total = itemResps.size();
         savedRun.setTotalItems(total);
         savedRun.setPassedItems(passedCount);
         savedRun.setFailedItems(failedCount);
         savedRun.setNaItems(naCount);
-        double pct = (total - naCount) > 0 ? ((double) passedCount / (total - naCount) * 100.0) : 0.0;
-        savedRun.setCompliancePercent(Math.round(pct * 10.0) / 10.0);
+        if ((total - naCount) > 0) {
+            double pct = (double) passedCount / (total - naCount) * 100.0;
+            savedRun.setCompliancePercent(Math.round(pct * 10.0) / 10.0);
+        } else {
+            savedRun.setCompliancePercent(null);
+        }
         checklistRunRepository.save(savedRun);
 
         return ChecklistResultRespDTO.fromEntity(savedRun, itemResps);
@@ -355,6 +362,9 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
         if (hasItems) {
             for (SubmitChecklistItemReqDTO itemReq : request.items()) {
                 // Chuẩn hóa và kiểm tra trạng thái kết quả hợp lệ
+                if (itemReq.resultStatus() == null || itemReq.resultStatus().isBlank()) {
+                    throw new BadRequestException("Trạng thái kiểm tra không được để trống.");
+                }
                 String status = itemReq.resultStatus().toLowerCase().trim();
                 if (!VALID_RESULT_STATUSES.contains(status)) {
                     throw new BadRequestException("Trạng thái kiểm tra không hợp lệ: " + itemReq.resultStatus()
@@ -499,7 +509,7 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
         int pending = 0;
 
         for (ChecklistResult r : results) {
-            String st = r.getResultStatus().toLowerCase();
+            String st = r.getResultStatus() != null ? r.getResultStatus().toLowerCase() : "pending";
             if ("pass".equals(st)) passed++;
             else if ("fail".equals(st)) failed++;
             else if ("not_applicable".equals(st)) na++;
@@ -511,14 +521,18 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             throw new BadRequestException("Còn " + pending + " tiêu chí chưa hoàn thành đánh giá. Vui lòng kiểm tra đầy đủ trước khi khóa biên bản.");
         }
 
-        // Bước 4: Tính tỷ lệ tuân thủ (chỉ tính trên các tiêu chí có áp dụng = total - na) và khóa biên bản
+        // Bước 4: Tính tỷ lệ tuân thủ (BR-88: mẫu số = total - na; nếu mẫu số = 0 -> null thay vì chia 0) và khóa biên bản
         int total = results.size();
         run.setTotalItems(total);
         run.setPassedItems(passed);
         run.setFailedItems(failed);
         run.setNaItems(na);
-        double pct = (total - na) > 0 ? ((double) passed / (total - na) * 100.0) : 0.0;
-        run.setCompliancePercent(Math.round(pct * 10.0) / 10.0);
+        if ((total - na) > 0) {
+            double pct = (double) passed / (total - na) * 100.0;
+            run.setCompliancePercent(Math.round(pct * 10.0) / 10.0);
+        } else {
+            run.setCompliancePercent(null);
+        }
         run.setRunStatus("completed");
         run.setCompletedAt(Instant.now());
 
@@ -704,8 +718,8 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
                         : soilAssessmentRepository.findByFarmIdOrderByAssessedAtDesc(farmId);
                 List<WaterAssessment> waters = waterAssessmentRepository.findByFarmIdOrderByAssessedAtDesc(farmId);
 
-                boolean soilValid = soils != null && !soils.isEmpty() && soils.get(0).getAssessedAt().isAfter(oneYearAgo);
-                boolean waterValid = waters != null && !waters.isEmpty() && waters.get(0).getAssessedAt().isAfter(oneYearAgo);
+                boolean soilValid = soils != null && !soils.isEmpty() && soils.get(0).getAssessedAt() != null && soils.get(0).getAssessedAt().isAfter(oneYearAgo);
+                boolean waterValid = waters != null && !waters.isEmpty() && waters.get(0).getAssessedAt() != null && waters.get(0).getAssessedAt().isAfter(oneYearAgo);
 
                 if (soilValid && waterValid) {
                     // Cả mẫu đất và mẫu nước gần nhất đều còn hiệu lực trong 12 tháng -> đánh giá ĐẠT và gắn minh chứng SOIL_ASSESSMENT
@@ -986,55 +1000,119 @@ public class ChecklistReviewServiceImpl implements ChecklistReviewService {
             }
 
             case "VG-TH-01" -> {
-                // Nhóm VG-TH (Thu hoạch): Kiểm tra thời gian cách ly thuốc BVTV (PHI >= 14 ngày) giữa lần phun cuối và ngày thu hoạch đầu tiên
+                // Nhóm VG-TH (Thu hoạch - BR-91): Đối soát thời gian cách ly thực tế (MaterialUsage.safetyIntervalDays) với các bản ghi thu hoạch
                 if (season != null) {
-                    List<FarmingActivity> activities = farmingActivityRepository.findAll((root, query, cb) ->
-                            cb.and(
-                                    cb.equal(root.get("cropSeason").get("id"), season.getId()),
-                                    cb.or(
-                                            cb.like(cb.lower(root.get("activityType")), "%thuốc%"),
-                                            cb.like(cb.lower(root.get("activityType")), "%pesticide%"),
-                                            cb.like(cb.lower(root.get("activityType")), "%protection%")
-                                    )
-                            )
-                    );
+                    ZoneId vnZone = ZoneId.of("Asia/Ho_Chi_Minh");
+                    List<MaterialUsage> phiUsages = materialUsageRepository != null
+                            ? materialUsageRepository.findByFarmId(farmId).stream()
+                                    .filter(u -> u.getSafetyIntervalDays() != null && u.getSafetyIntervalDays() > 0 && u.getUsedAt() != null)
+                                    .filter(u -> u.getFarmingActivity() == null || u.getFarmingActivity().getCropSeason() == null
+                                            || season.getId().equals(u.getFarmingActivity().getCropSeason().getId()))
+                                    .filter(u -> block == null || u.getBlock() == null || block.getId().equals(u.getBlock().getId()))
+                                    .toList()
+                            : List.of();
 
-                    if (activities.isEmpty()) {
-                        // Không phát sinh phun thuốc trong vụ -> ĐẠT tuyệt đối
-                        result.setResultStatus("pass");
-                        result.setIsAutoEvaluated(true);
-                        result.setNotes("Vụ mùa không ghi nhận sử dụng thuốc BVTV hóa học độc hại (An toàn tuyệt đối).");
-                    } else {
-                        // Lấy ngày thực hiện của lần phun thuốc gần nhất (theo múi giờ Việt Nam)
-                        activities.sort(Comparator.comparing(FarmingActivity::getPerformedAt).reversed());
-                        FarmingActivity lastSpray = activities.get(0);
-                        LocalDate sprayDate = lastSpray.getPerformedAt().atZone(ZoneId.of("Asia/Ho_Chi_Minh")).toLocalDate();
+                    List<HarvestRecord> harvests = harvestRecordRepository.findByCropSeasonId(season.getId()).stream()
+                            .filter(h -> block == null || h.getBlock() == null || block.getId().equals(h.getBlock().getId()))
+                            .toList();
 
-                        // Xác định mốc ngày thu hoạch đầu tiên (ưu tiên bản ghi thu hoạch thực tế, fallback sang ngày kết thúc vụ dự kiến)
-                        List<HarvestRecord> harvests = harvestRecordRepository.findByCropSeasonId(season.getId());
-                        LocalDate harvestDate = null;
-                        if (!harvests.isEmpty()) {
-                            harvests.sort(Comparator.comparing(HarvestRecord::getHarvestDate));
-                            harvestDate = harvests.get(0).getHarvestDate();
-                        } else if (season.getEndDate() != null) {
-                            harvestDate = season.getEndDate();
+                    if (!phiUsages.isEmpty()) {
+                        // Kiểm tra từng cặp (MaterialUsage có PHI, HarvestRecord) theo đúng safetyIntervalDays đã ghi nhận
+                        MaterialUsage violatedUsage = null;
+                        LocalDate violatedHarvestDate = null;
+                        LocalDate violatedUsedDate = null;
+                        LocalDate violatedSafeDate = null;
+
+                        List<LocalDate> harvestDates = harvests.stream()
+                                .map(HarvestRecord::getHarvestDate)
+                                .filter(Objects::nonNull)
+                                .sorted()
+                                .toList();
+                        if (harvestDates.isEmpty() && season.getEndDate() != null) {
+                            harvestDates = List.of(season.getEndDate());
                         }
 
-                        // Đối chiếu khoảng cách ngày cách ly với ngưỡng quy chuẩn tối thiểu 14 ngày
-                        if (harvestDate != null) {
-                            long days = ChronoUnit.DAYS.between(sprayDate, harvestDate);
-                            if (days >= 14) {
-                                result.setResultStatus("pass");
-                                result.setIsAutoEvaluated(true);
-                                result.setNotes(String.format("ĐẠT CHUẨN PHI: Lần phun cuối (%s) cách ngày thu hoạch (%s) là %d ngày (Quy chuẩn >= 14 ngày).",
-                                        sprayDate, harvestDate, days));
-                                result.setEvidenceReferenceType("FARMING_ACTIVITY");
-                                result.setEvidenceReferenceId(lastSpray.getId());
-                            } else {
-                                result.setResultStatus("fail");
-                                result.setIsAutoEvaluated(true);
-                                result.setNotes(String.format("CẢNH BÁO VI PHẠM PHI: Lần phun cuối (%s) cách ngày thu hoạch (%s) chỉ %d ngày (< 14 ngày quy định)! Cần dời ngày thu hoạch.",
-                                        sprayDate, harvestDate, days));
+                        outerLoop:
+                        for (MaterialUsage usage : phiUsages) {
+                            LocalDate usedDate = usage.getUsedAt().atZone(vnZone).toLocalDate();
+                            LocalDate safeDate = usedDate.plusDays(usage.getSafetyIntervalDays());
+                            for (LocalDate hDate : harvestDates) {
+                                // Nếu thu hoạch thuộc cùng block (hoặc toàn vụ) rơi vào khoảng cách ly
+                                if (!hDate.isBefore(usedDate) && hDate.isBefore(safeDate)) {
+                                    violatedUsage = usage;
+                                    violatedHarvestDate = hDate;
+                                    violatedUsedDate = usedDate;
+                                    violatedSafeDate = safeDate;
+                                    break outerLoop;
+                                }
+                            }
+                        }
+
+                        if (violatedUsage != null) {
+                            String matName = violatedUsage.getMaterial() != null ? violatedUsage.getMaterial().getMaterialName() : "vật tư BVTV";
+                            result.setResultStatus("fail");
+                            result.setIsAutoEvaluated(true);
+                            result.setNotes(String.format(
+                                    "CẢNH BÁO VI PHẠM PHI (BR-91): '%s' phun ngày %s yêu cầu cách ly %d ngày (an toàn từ %s), nhưng có thu hoạch ngày %s!",
+                                    matName, violatedUsedDate, violatedUsage.getSafetyIntervalDays(), violatedSafeDate, violatedHarvestDate));
+                            result.setEvidenceReferenceType("MATERIAL_USAGE");
+                            result.setEvidenceReferenceId(violatedUsage.getId());
+                        } else if (!harvestDates.isEmpty()) {
+                            MaterialUsage latestUsage = phiUsages.stream()
+                                    .max(Comparator.comparing(MaterialUsage::getUsedAt))
+                                    .orElse(phiUsages.get(0));
+                            result.setResultStatus("pass");
+                            result.setIsAutoEvaluated(true);
+                            result.setNotes(String.format(
+                                    "ĐẠT CHUẨN PHI (BR-91): Toàn bộ %d lần dùng vật tư có thời gian cách ly (safety_interval_days) đều đảm bảo an toàn trước các đợt thu hoạch.",
+                                    phiUsages.size()));
+                            result.setEvidenceReferenceType("MATERIAL_USAGE");
+                            result.setEvidenceReferenceId(latestUsage.getId());
+                        }
+                    } else {
+                        // Không ghi nhận vật tư có safetyIntervalDays > 0 -> kiểm tra fallback nhật ký phun thuốc
+                        List<FarmingActivity> activities = farmingActivityRepository.findAll((root, query, cb) ->
+                                cb.and(
+                                        cb.equal(root.get("cropSeason").get("id"), season.getId()),
+                                        cb.or(
+                                                cb.like(cb.lower(root.get("activityType")), "%thuốc%"),
+                                                cb.like(cb.lower(root.get("activityType")), "%pesticide%"),
+                                                cb.like(cb.lower(root.get("activityType")), "%protection%")
+                                        )
+                                )
+                        );
+                        List<FarmingActivity> datedActivities = activities.stream()
+                                .filter(a -> a.getPerformedAt() != null)
+                                .sorted(Comparator.comparing(FarmingActivity::getPerformedAt).reversed())
+                                .toList();
+                        if (datedActivities.isEmpty()) {
+                            result.setResultStatus("pass");
+                            result.setIsAutoEvaluated(true);
+                            result.setNotes("Vụ mùa không ghi nhận sử dụng thuốc BVTV hóa học có yêu cầu cách ly (An toàn tuyệt đối).");
+                        } else {
+                            // Fallback khi chưa nhập MaterialUsage.safetyIntervalDays: áp dụng ngưỡng quy chuẩn mặc định 14 ngày
+                            FarmingActivity lastSpray = datedActivities.get(0);
+                            LocalDate sprayDate = lastSpray.getPerformedAt().atZone(vnZone).toLocalDate();
+                            LocalDate harvestDate = harvests.stream()
+                                    .map(HarvestRecord::getHarvestDate)
+                                    .filter(Objects::nonNull)
+                                    .min(Comparator.naturalOrder())
+                                    .orElse(season.getEndDate());
+                            if (harvestDate != null) {
+                                long days = ChronoUnit.DAYS.between(sprayDate, harvestDate);
+                                if (days >= 14) {
+                                    result.setResultStatus("pass");
+                                    result.setIsAutoEvaluated(true);
+                                    result.setNotes(String.format("ĐẠT CHUẨN PHI: Lần phun cuối (%s) cách ngày thu hoạch (%s) là %d ngày (Quy chuẩn mặc định >= 14 ngày).",
+                                            sprayDate, harvestDate, days));
+                                    result.setEvidenceReferenceType("FARMING_ACTIVITY");
+                                    result.setEvidenceReferenceId(lastSpray.getId());
+                                } else {
+                                    result.setResultStatus("fail");
+                                    result.setIsAutoEvaluated(true);
+                                    result.setNotes(String.format("CẢNH BÁO VI PHẠM PHI: Lần phun cuối (%s) cách ngày thu hoạch (%s) chỉ %d ngày (< 14 ngày quy định)! Cần dời ngày thu hoạch.",
+                                            sprayDate, harvestDate, days));
+                                }
                             }
                         }
                     }

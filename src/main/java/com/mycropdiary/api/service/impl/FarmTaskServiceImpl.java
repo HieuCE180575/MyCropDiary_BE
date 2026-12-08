@@ -204,12 +204,16 @@ public class FarmTaskServiceImpl implements FarmTaskService {
         task.setDescription(cleanText(request.description()));
         task.setCreatedBy(creator);
 
-        // Bước 4: Gán liên kết mùa vụ (nếu có) và đảm bảo mùa vụ thuộc cùng trang trại
+        // Bước 4: Gán liên kết mùa vụ (nếu có), đảm bảo mùa vụ thuộc cùng trang trại và đang mở (BR-66)
         if (request.cropSeasonId() != null) {
             CropSeason season = cropSeasonRepository.findById(request.cropSeasonId())
                     .orElseThrow(() -> new ResourceNotFoundException("Mùa vụ không tồn tại ID: " + request.cropSeasonId()));
             if (!season.getFarm().getId().equals(farmId)) {
                 throw new BadRequestException("Mùa vụ không thuộc trang trại này.");
+            }
+            String st = season.getSeasonStatus();
+            if ("completed".equalsIgnoreCase(st) || "cancelled".equalsIgnoreCase(st) || "archived".equalsIgnoreCase(st)) {
+                throw new BadRequestException("Không thể gán công việc mới vào mùa vụ đã hoàn thành, đã hủy hoặc đã lưu trữ (BR-66).");
             }
             task.setCropSeason(season);
         }
@@ -224,10 +228,17 @@ public class FarmTaskServiceImpl implements FarmTaskService {
             task.setZone(zone);
         }
 
-        // Bước 6: Gán liên kết thửa/lô đất (nếu có); tự động suy ra khu vực từ lô đất nếu chưa chỉ định khu vực
+        // Bước 6: Gán liên kết thửa/lô đất (nếu có), đảm bảo thuộc cùng trang trại và khu vực đã chọn (BR-66)
         if (request.blockId() != null) {
             Block block = blockRepository.findById(request.blockId())
                     .orElseThrow(() -> new ResourceNotFoundException("Thửa đất không tồn tại ID: " + request.blockId()));
+            if (block.getZone() != null && block.getZone().getFarm() != null
+                    && !block.getZone().getFarm().getId().equals(farmId)) {
+                throw new BadRequestException("Thửa đất không thuộc trang trại này (BR-66).");
+            }
+            if (task.getZone() != null && (block.getZone() == null || !block.getZone().getId().equals(task.getZone().getId()))) {
+                throw new BadRequestException("Thửa đất không thuộc khu vực đã chọn (BR-66).");
+            }
             task.setBlock(block);
             if (task.getZone() == null && block.getZone() != null) {
                 task.setZone(block.getZone());
@@ -281,10 +292,17 @@ public class FarmTaskServiceImpl implements FarmTaskService {
         task.setDueAt(request.dueAt());
         task.setDescription(cleanText(request.description()));
 
-        // Bước 4: Cập nhật hoặc gỡ bỏ (nếu null) các liên kết mùa vụ, khu vực và thửa đất
+        // Bước 4: Cập nhật hoặc gỡ bỏ (nếu null) các liên kết mùa vụ, khu vực và thửa đất kèm kiểm tra cùng trang trại (BR-66)
         if (request.cropSeasonId() != null) {
             CropSeason season = cropSeasonRepository.findById(request.cropSeasonId())
                     .orElseThrow(() -> new ResourceNotFoundException("Mùa vụ không tồn tại ID: " + request.cropSeasonId()));
+            if (!season.getFarm().getId().equals(farmId)) {
+                throw new BadRequestException("Mùa vụ không thuộc trang trại này.");
+            }
+            String st = season.getSeasonStatus();
+            if ("completed".equalsIgnoreCase(st) || "cancelled".equalsIgnoreCase(st) || "archived".equalsIgnoreCase(st)) {
+                throw new BadRequestException("Không thể gán công việc vào mùa vụ đã hoàn thành, đã hủy hoặc đã lưu trữ (BR-66).");
+            }
             task.setCropSeason(season);
         } else {
             task.setCropSeason(null);
@@ -293,6 +311,9 @@ public class FarmTaskServiceImpl implements FarmTaskService {
         if (request.zoneId() != null) {
             Zone zone = zoneRepository.findById(request.zoneId())
                     .orElseThrow(() -> new ResourceNotFoundException("Khu vực không tồn tại ID: " + request.zoneId()));
+            if (!zone.getFarm().getId().equals(farmId)) {
+                throw new BadRequestException("Khu vực không thuộc trang trại này.");
+            }
             task.setZone(zone);
         } else {
             task.setZone(null);
@@ -301,6 +322,13 @@ public class FarmTaskServiceImpl implements FarmTaskService {
         if (request.blockId() != null) {
             Block block = blockRepository.findById(request.blockId())
                     .orElseThrow(() -> new ResourceNotFoundException("Thửa đất không tồn tại ID: " + request.blockId()));
+            if (block.getZone() != null && block.getZone().getFarm() != null
+                    && !block.getZone().getFarm().getId().equals(farmId)) {
+                throw new BadRequestException("Thửa đất không thuộc trang trại này (BR-66).");
+            }
+            if (task.getZone() != null && (block.getZone() == null || !block.getZone().getId().equals(task.getZone().getId()))) {
+                throw new BadRequestException("Thửa đất không thuộc khu vực đã chọn (BR-66).");
+            }
             task.setBlock(block);
         } else {
             task.setBlock(null);

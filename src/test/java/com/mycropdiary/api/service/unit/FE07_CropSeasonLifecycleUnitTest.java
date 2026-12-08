@@ -97,7 +97,7 @@ public class FE07_CropSeasonLifecycleUnitTest {
 
         assertNotNull(resp);
         assertEquals("planned", resp.seasonStatus());
-        verify(farmAccessGuard).requireOwnerOrAdmin(10, 1);
+        verify(farmAccessGuard).requireFarmOwner(10, 1);
     }
 
     @Test

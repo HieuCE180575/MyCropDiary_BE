@@ -201,7 +201,7 @@ public class FE09_TrainingRecordAndVietGapCriterionUnitTest {
     @DisplayName("Create VietGAP Criterion from TCVN: Thành công tạo mới tiêu chuẩn")
     void createCriterion_success() {
         when(farmRepository.findById(1)).thenReturn(Optional.of(testFarm));
-        when(criterionRepository.existsByFarmIdAndCriterionName(1, "Kiểm soát nước tưới")).thenReturn(false);
+        when(criterionRepository.existsByFarmIdAndCriterionNameIgnoreCase(1, "Kiểm soát nước tưới")).thenReturn(false);
 
         when(criterionRepository.save(any(AssessmentCriterion.class))).thenAnswer(invocation -> {
             AssessmentCriterion c = invocation.getArgument(0);
@@ -233,7 +233,7 @@ public class FE09_TrainingRecordAndVietGapCriterionUnitTest {
     @DisplayName("Create VietGAP Criterion: Báo lỗi trùng tên tiêu chuẩn")
     void createCriterion_duplicateNameThrows() {
         when(farmRepository.findById(1)).thenReturn(Optional.of(testFarm));
-        when(criterionRepository.existsByFarmIdAndCriterionName(1, "Kiểm soát nước tưới")).thenReturn(true);
+        when(criterionRepository.existsByFarmIdAndCriterionNameIgnoreCase(1, "Kiểm soát nước tưới")).thenReturn(true);
 
         CreateVietGapCriterionReqDTO req = new CreateVietGapCriterionReqDTO(
                 "Kiểm soát nước tưới",
@@ -249,7 +249,7 @@ public class FE09_TrainingRecordAndVietGapCriterionUnitTest {
     @DisplayName("Import TCVN Standard Criteria: Khởi tạo danh mục 10 tiêu chuẩn VietGAP TCVN 11892-1:2017")
     void importTcvnStandardCriteria_success() {
         when(farmRepository.findById(1)).thenReturn(Optional.of(testFarm));
-        when(criterionRepository.existsByFarmIdAndCriterionName(eq(1), anyString())).thenReturn(false);
+        when(criterionRepository.existsByFarmIdAndCriterionNameIgnoreCase(eq(1), anyString())).thenReturn(false);
 
         when(criterionRepository.save(any(AssessmentCriterion.class))).thenAnswer(invocation -> {
             AssessmentCriterion c = invocation.getArgument(0);

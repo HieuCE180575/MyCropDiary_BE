@@ -194,6 +194,11 @@ public class AdminUserServiceImpl implements AdminUserService {
         user.setAccountStatus(newStatus);
         User savedUser = userRepository.save(user);
 
+        // BR-21: Khi khóa hoặc vô hiệu hóa tài khoản, thu hồi ngay toàn bộ refresh token đang còn hiệu lực
+        if ("locked".equalsIgnoreCase(newStatus) || "disabled".equalsIgnoreCase(newStatus)) {
+            revokeActiveRefreshTokens(targetUserId);
+        }
+
         return enrichSingleUser(savedUser);
     }
 
@@ -230,15 +235,20 @@ public class AdminUserServiceImpl implements AdminUserService {
             user.setSystemRole(role);
         }
         // Cập nhật trạng thái tài khoản, đồng thời chặn Admin tự khóa chính mình
+        boolean shouldRevokeTokens = false;
         if (request.accountStatus() != null && !request.accountStatus().isBlank()) {
             String status = request.accountStatus().trim().toLowerCase();
             if (adminUserId != null && adminUserId.equals(targetUserId) && "locked".equalsIgnoreCase(status)) {
                 throw new BadRequestException("Quản trị viên không thể tự khóa tài khoản của chính mình.");
             }
             user.setAccountStatus(status);
+            shouldRevokeTokens = "locked".equalsIgnoreCase(status) || "disabled".equalsIgnoreCase(status);
         }
 
         User saved = userRepository.save(user);
+        if (shouldRevokeTokens) {
+            revokeActiveRefreshTokens(targetUserId);
+        }
         return enrichSingleUser(saved);
     }
 
@@ -279,16 +289,37 @@ public class AdminUserServiceImpl implements AdminUserService {
             user.setSystemRole(role);
         }
         // Cập nhật trạng thái tài khoản kèm kiểm tra không tự khóa chính mình
+        boolean shouldRevokeTokens = false;
         if (request.containsKey("accountStatus") && request.get("accountStatus") != null) {
             String status = String.valueOf(request.get("accountStatus")).trim().toLowerCase();
             if (adminUserId != null && adminUserId.equals(targetUserId) && "locked".equalsIgnoreCase(status)) {
                 throw new BadRequestException("Quản trị viên không thể tự khóa tài khoản của chính mình.");
             }
             user.setAccountStatus(status);
+            shouldRevokeTokens = "locked".equalsIgnoreCase(status) || "disabled".equalsIgnoreCase(status);
         }
 
         User saved = userRepository.save(user);
+        if (shouldRevokeTokens) {
+            revokeActiveRefreshTokens(targetUserId);
+        }
         return enrichSingleUser(saved);
+    }
+
+    /**
+     * Thu hồi toàn bộ Refresh Token chưa sử dụng của người dùng khi tài khoản bị khóa/vô hiệu hóa (BR-21).
+     */
+    private void revokeActiveRefreshTokens(Integer targetUserId) {
+        if (accountTokenRepository == null || targetUserId == null) {
+            return;
+        }
+        List<AccountToken> activeTokens = accountTokenRepository.findAllByUser_IdAndTokenTypeAndUsedAtIsNull(targetUserId, "refresh");
+        if (activeTokens != null && !activeTokens.isEmpty()) {
+            for (AccountToken token : activeTokens) {
+                token.revoke();
+            }
+            accountTokenRepository.saveAll(activeTokens);
+        }
     }
 
     /**

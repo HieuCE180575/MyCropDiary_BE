@@ -13,5 +13,6 @@ public interface AssessmentCriterionRepository extends JpaRepository<AssessmentC
     List<AssessmentCriterion> findByFarmIdAndIsActiveOrderByCriterionNameAsc(Integer farmId, Boolean isActive);
     Optional<AssessmentCriterion> findByFarmIdAndCriterionName(Integer farmId, String criterionName);
     boolean existsByFarmIdAndCriterionName(Integer farmId, String criterionName);
+    boolean existsByFarmIdAndCriterionNameIgnoreCase(Integer farmId, String criterionName);
 }
 

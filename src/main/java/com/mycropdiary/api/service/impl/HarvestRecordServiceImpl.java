@@ -8,7 +8,9 @@ import com.mycropdiary.api.entity.Block;
 import com.mycropdiary.api.entity.Farm;
 import com.mycropdiary.api.entity.FarmMember;
 import com.mycropdiary.api.entity.cultivation.CropSeason;
+import com.mycropdiary.api.entity.cultivation.CropSeasonBlock;
 import com.mycropdiary.api.entity.cultivation.HarvestRecord;
+import com.mycropdiary.api.entity.cultivation.MaterialUsage;
 import com.mycropdiary.api.exception.BadRequestException;
 import com.mycropdiary.api.exception.ForbiddenException;
 import com.mycropdiary.api.exception.ResourceNotFoundException;
@@ -17,6 +19,7 @@ import com.mycropdiary.api.repository.FarmMemberRepository;
 import com.mycropdiary.api.repository.cultivation.CropSeasonBlockRepository;
 import com.mycropdiary.api.repository.cultivation.CropSeasonRepository;
 import com.mycropdiary.api.repository.cultivation.HarvestRecordRepository;
+import com.mycropdiary.api.repository.cultivation.MaterialUsageRepository;
 import com.mycropdiary.api.mapper.HarvestRecordMapper;
 import com.mycropdiary.api.service.cultivation.HarvestRecordService;
 import jakarta.persistence.criteria.Predicate;
@@ -30,6 +33,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -60,14 +64,11 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
     /** Repository truy vấn chi tiết phân bổ lô đất trong mùa vụ (chứa ngày xuống giống {@code plantedAt}). */
     private final CropSeasonBlockRepository cropSeasonBlockRepository;
 
+    /** Repository truy vấn lịch sử sử dụng vật tư/thuốc BVTV để đối soát thời gian cách ly PHI (BR-91). */
+    private final MaterialUsageRepository materialUsageRepository;
+
     /**
      * Khởi tạo đầy đủ {@code HarvestRecordServiceImpl} với tất cả repository phụ thuộc.
-     *
-     * @param harvestRecordRepository   repository bản ghi thu hoạch
-     * @param cropSeasonRepository      repository mùa vụ canh tác
-     * @param farmMemberRepository      repository thành viên trang trại
-     * @param blockRepository           repository lô đất canh tác
-     * @param cropSeasonBlockRepository repository liên kết mùa vụ - lô đất
      */
     @Autowired
     public HarvestRecordServiceImpl(
@@ -75,12 +76,26 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
             CropSeasonRepository cropSeasonRepository,
             FarmMemberRepository farmMemberRepository,
             BlockRepository blockRepository,
-            CropSeasonBlockRepository cropSeasonBlockRepository) {
+            CropSeasonBlockRepository cropSeasonBlockRepository,
+            @Autowired(required = false) MaterialUsageRepository materialUsageRepository) {
         this.harvestRecordRepository = harvestRecordRepository;
         this.cropSeasonRepository = cropSeasonRepository;
         this.farmMemberRepository = farmMemberRepository;
         this.blockRepository = blockRepository;
         this.cropSeasonBlockRepository = cropSeasonBlockRepository;
+        this.materialUsageRepository = materialUsageRepository;
+    }
+
+    /**
+     * Constructor tương thích ngược không kèm {@link MaterialUsageRepository}.
+     */
+    public HarvestRecordServiceImpl(
+            HarvestRecordRepository harvestRecordRepository,
+            CropSeasonRepository cropSeasonRepository,
+            FarmMemberRepository farmMemberRepository,
+            BlockRepository blockRepository,
+            CropSeasonBlockRepository cropSeasonBlockRepository) {
+        this(harvestRecordRepository, cropSeasonRepository, farmMemberRepository, blockRepository, cropSeasonBlockRepository, null);
     }
 
     /**
@@ -133,20 +148,30 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
 
         FarmMember recordedByMember = validateAndGetActiveMember(userId, season);
 
-        // 2. Chặn ghi nhận thu hoạch nếu mùa vụ đã hoàn thành, đã hủy hoặc đã lưu trữ
+        // 2. Chặn ghi nhận thu hoạch nếu mùa vụ chưa bắt đầu (planned) hoặc đã hoàn thành/hủy/lưu trữ
         String seasonStatus = season.getSeasonStatus();
+        if (seasonStatus != null && "planned".equalsIgnoreCase(seasonStatus)) {
+            throw new BadRequestException("Không thể ghi nhận thu hoạch cho mùa vụ chưa bắt đầu (planned). Vui lòng kích hoạt mùa vụ trước.");
+        }
         if (seasonStatus != null && ("completed".equalsIgnoreCase(seasonStatus)
                 || "cancelled".equalsIgnoreCase(seasonStatus)
                 || "archived".equalsIgnoreCase(seasonStatus))) {
             throw new BadRequestException("Không thể ghi nhận thu hoạch cho mùa vụ đã đóng hoặc đã hủy.");
         }
 
-        // 3. Kiểm tra tính hợp lệ của sản lượng: không được âm; nếu bằng 0 (mất trắng) bắt buộc phải có ghi chú giải trình
+        // 3. Kiểm tra tính hợp lệ của sản lượng thu hoạch (DF-013: cho phép 0 kg mất trắng khi có giải trình) và sản lượng loại bỏ (BR-76)
         if (request.quantity() == null || request.quantity().compareTo(BigDecimal.ZERO) < 0) {
             throw new BadRequestException("Sản lượng thu hoạch không được âm.");
         }
         if (request.quantity().compareTo(BigDecimal.ZERO) == 0 && (request.notes() == null || request.notes().isBlank())) {
             throw new BadRequestException("Sản lượng thu hoạch phải lớn hơn 0, hoặc phải có ghi chú giải trình khi mất trắng (0 kg).");
+        }
+        BigDecimal discardedQty = request.discardedQuantity() != null ? request.discardedQuantity() : BigDecimal.ZERO;
+        if (discardedQty.compareTo(BigDecimal.ZERO) < 0) {
+            throw new BadRequestException("Sản lượng loại bỏ không được âm.");
+        }
+        if (discardedQty.compareTo(request.quantity()) > 0) {
+            throw new BadRequestException("Sản lượng loại bỏ không được vượt quá sản lượng thu hoạch (BR-76).");
         }
 
         // 4. Kiểm tra đơn vị tính không được bỏ trống
@@ -160,31 +185,39 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
             throw new BadRequestException("Ngày thu hoạch (" + harvestDate + ") không thể trước ngày bắt đầu mùa vụ (" + season.getStartDate() + ").");
         }
 
-        // 6. Nếu có chỉ định lô đất, kiểm tra ngày thu hoạch không được sớm hơn ngày xuống giống (plantedAt) tại lô đó
+        // 6. Nếu có chỉ định lô đất, bắt buộc lô đất đó đã được phân bổ vào mùa vụ này và ngày thu hoạch không trước ngày xuống giống (plantedAt)
         if (request.blockId() != null && cropSeasonBlockRepository != null) {
-            cropSeasonBlockRepository.findByCropSeasonIdAndBlockIdWithDetails(season.getId(), request.blockId())
-                    .ifPresent(csb -> {
-                        if (csb.getPlantedAt() != null && harvestDate.isBefore(csb.getPlantedAt())) {
-                            throw new BadRequestException("Ngày thu hoạch (" + harvestDate + ") không thể trước ngày xuống giống tại lô đất (" + csb.getPlantedAt() + ").");
-                        }
-                    });
+            CropSeasonBlock csb = cropSeasonBlockRepository.findByCropSeasonIdAndBlockIdWithDetails(season.getId(), request.blockId())
+                    .orElseThrow(() -> new BadRequestException("Lô đất được chọn chưa được phân bổ vào mùa vụ canh tác này."));
+            if (csb.getPlantedAt() != null && harvestDate.isBefore(csb.getPlantedAt())) {
+                throw new BadRequestException("Ngày thu hoạch (" + harvestDate + ") không thể trước ngày xuống giống tại lô đất (" + csb.getPlantedAt() + ").");
+            }
         }
 
-        // 7. Khởi tạo thực thể HarvestRecord và gán đầy đủ thông tin thu hoạch
+        // 7. Kiểm tra thời gian cách ly an toàn (PHI - BR-91) từ nhật ký sử dụng vật tư/thuốc BVTV
+        validatePhiCompliance(season.getFarm(), season, request.blockId(), harvestDate, request.quantity(), discardedQty);
+
+        // 8. Khởi tạo thực thể HarvestRecord và gán đầy đủ thông tin thu hoạch
         HarvestRecord record = new HarvestRecord();
         record.setFarm(season.getFarm());
         record.setCropSeason(season);
         record.setRecordedBy(recordedByMember);
         record.setHarvestDate(harvestDate);
         record.setQuantity(request.quantity());
-        record.setDiscardedQuantity(request.discardedQuantity() != null ? request.discardedQuantity() : BigDecimal.ZERO);
+        record.setDiscardedQuantity(discardedQty);
         record.setUnit(request.unit().trim());
         record.setQualityGrade(request.qualityGrade() != null ? request.qualityGrade().trim() : null);
         record.setNotes(request.notes() != null ? request.notes().trim() : null);
 
-        // Gắn lô đất canh tác nếu có blockId hợp lệ
+        // Gắn lô đất canh tác nếu có blockId hợp lệ và thuộc đúng trang trại
         if (request.blockId() != null && blockRepository != null) {
-            blockRepository.findById(request.blockId()).ifPresent(record::setBlock);
+            Block block = blockRepository.findById(request.blockId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Khu đất canh tác không tồn tại."));
+            if (season.getFarm() != null && block.getZone() != null && block.getZone().getFarm() != null
+                    && !season.getFarm().getId().equals(block.getZone().getFarm().getId())) {
+                throw new BadRequestException("Lô đất canh tác không thuộc trang trại của mùa vụ này.");
+            }
+            record.setBlock(block);
         }
 
         // 8. Lưu bản ghi xuống cơ sở dữ liệu và trả về DTO phản hồi
@@ -211,11 +244,17 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
                 .orElseThrow(() -> new ResourceNotFoundException("Bản ghi thu hoạch không tồn tại."));
 
         CropSeason season = record.getCropSeason();
+        if (season == null) {
+            throw new BadRequestException("Bản ghi thu hoạch không gắn với mùa vụ canh tác hợp lệ.");
+        }
         validateAndGetActiveMember(userId, season);
 
-        // 2. Chặn chỉnh sửa bản ghi thuộc mùa vụ đã đóng, đã hủy hoặc đã lưu trữ
+        // 2. Chặn chỉnh sửa bản ghi thuộc mùa vụ chưa bắt đầu (planned) hoặc đã đóng/hủy/lưu trữ
         if (season != null) {
             String seasonStatus = season.getSeasonStatus();
+            if (seasonStatus != null && "planned".equalsIgnoreCase(seasonStatus)) {
+                throw new BadRequestException("Không thể chỉnh sửa bản ghi thu hoạch cho mùa vụ chưa bắt đầu (planned).");
+            }
             if (seasonStatus != null && ("completed".equalsIgnoreCase(seasonStatus)
                     || "cancelled".equalsIgnoreCase(seasonStatus)
                     || "archived".equalsIgnoreCase(seasonStatus))) {
@@ -223,12 +262,12 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
             }
         }
 
-        // 3. Kiểm tra và cập nhật sản lượng thu hoạch (nếu có truyền)
+        // 3. Kiểm tra và cập nhật sản lượng thu hoạch (BR-76 & DF-013)
+        BigDecimal nextQuantity = request.quantity() != null ? request.quantity() : record.getQuantity();
         if (request.quantity() != null) {
             if (request.quantity().compareTo(BigDecimal.ZERO) < 0) {
                 throw new BadRequestException("Sản lượng thu hoạch không được âm.");
             }
-            // Kiểm tra ghi chú hiệu lực (ưu tiên ghi chú mới, nếu không thì dùng ghi chú hiện có) khi sản lượng = 0
             String effectiveNotes = request.notes() != null ? request.notes() : record.getNotes();
             if (request.quantity().compareTo(BigDecimal.ZERO) == 0 && (effectiveNotes == null || effectiveNotes.isBlank())) {
                 throw new BadRequestException("Sản lượng thu hoạch phải lớn hơn 0, hoặc phải có ghi chú giải trình khi mất trắng (0 kg).");
@@ -236,11 +275,17 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
             record.setQuantity(request.quantity());
         }
 
-        // 4. Kiểm tra và cập nhật sản lượng loại bỏ (không được âm)
+        // 4. Kiểm tra và cập nhật sản lượng loại bỏ (0 <= discardedQuantity <= quantity, BR-76)
+        BigDecimal nextDiscarded = request.discardedQuantity() != null
+                ? request.discardedQuantity()
+                : (record.getDiscardedQuantity() != null ? record.getDiscardedQuantity() : BigDecimal.ZERO);
+        if (nextDiscarded.compareTo(BigDecimal.ZERO) < 0) {
+            throw new BadRequestException("Sản lượng loại bỏ không được âm.");
+        }
+        if (nextQuantity != null && nextDiscarded.compareTo(nextQuantity) > 0) {
+            throw new BadRequestException("Sản lượng loại bỏ không được vượt quá sản lượng thu hoạch (BR-76).");
+        }
         if (request.discardedQuantity() != null) {
-            if (request.discardedQuantity().compareTo(BigDecimal.ZERO) < 0) {
-                throw new BadRequestException("Sản lượng loại bỏ không được âm.");
-            }
             record.setDiscardedQuantity(request.discardedQuantity());
         }
 
@@ -255,16 +300,18 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
             throw new BadRequestException("Ngày thu hoạch (" + nextHarvestDate + ") không thể trước ngày bắt đầu mùa vụ (" + season.getStartDate() + ").");
         }
 
-        // 7. Kiểm tra ngày thu hoạch dự kiến so với ngày xuống giống của lô đất (lô mới hoặc lô hiện tại)
+        // 7. Bắt buộc lô đất được chỉ định phải đã phân bổ vào mùa vụ này và kiểm tra ngày thu hoạch so với ngày xuống giống
         Integer nextBlockId = request.blockId() != null ? request.blockId() : (record.getBlock() != null ? record.getBlock().getId() : null);
-        if (season != null && nextBlockId != null && cropSeasonBlockRepository != null && nextHarvestDate != null) {
-            cropSeasonBlockRepository.findByCropSeasonIdAndBlockIdWithDetails(season.getId(), nextBlockId)
-                    .ifPresent(csb -> {
-                        if (csb.getPlantedAt() != null && nextHarvestDate.isBefore(csb.getPlantedAt())) {
-                            throw new BadRequestException("Ngày thu hoạch (" + nextHarvestDate + ") không thể trước ngày xuống giống tại lô đất (" + csb.getPlantedAt() + ").");
-                        }
-                    });
+        if (season != null && nextBlockId != null && cropSeasonBlockRepository != null) {
+            CropSeasonBlock csb = cropSeasonBlockRepository.findByCropSeasonIdAndBlockIdWithDetails(season.getId(), nextBlockId)
+                    .orElseThrow(() -> new BadRequestException("Lô đất được chọn chưa được phân bổ vào mùa vụ canh tác này."));
+            if (nextHarvestDate != null && csb.getPlantedAt() != null && nextHarvestDate.isBefore(csb.getPlantedAt())) {
+                throw new BadRequestException("Ngày thu hoạch (" + nextHarvestDate + ") không thể trước ngày xuống giống tại lô đất (" + csb.getPlantedAt() + ").");
+            }
         }
+
+        // 7b. Kiểm tra thời gian cách ly an toàn (PHI - BR-91) cho ngày/lô thu hoạch sau cập nhật
+        validatePhiCompliance(season != null ? season.getFarm() : record.getFarm(), season, nextBlockId, nextHarvestDate, nextQuantity, nextDiscarded);
 
         // 8. Áp dụng các thay đổi về ngày thu hoạch, phân loại chất lượng, ghi chú và lô đất
         if (request.harvestedAt() != null) {
@@ -282,12 +329,69 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
         if (request.blockId() != null && blockRepository != null) {
             Block block = blockRepository.findById(request.blockId())
                     .orElseThrow(() -> new ResourceNotFoundException("Khu đất canh tác không tồn tại."));
+            Farm ownerFarm = season != null ? season.getFarm() : record.getFarm();
+            if (ownerFarm != null && block.getZone() != null && block.getZone().getFarm() != null
+                    && !ownerFarm.getId().equals(block.getZone().getFarm().getId())) {
+                throw new BadRequestException("Lô đất canh tác không thuộc trang trại của mùa vụ này.");
+            }
             record.setBlock(block);
         }
 
         // 9. Lưu cập nhật xuống cơ sở dữ liệu và trả về DTO
         HarvestRecord savedRecord = harvestRecordRepository.save(record);
         return mapToResponse(savedRecord);
+    }
+
+    /**
+     * Đối soát thời gian cách ly an toàn (Pre-Harvest Interval - PHI, BR-91) ở tầng Backend.
+     * Nếu lô thu hoạch thương phẩm ({@code discardedQuantity < quantity}) có ngày thu hoạch rơi vào khoảng
+     * thời gian cách ly ({@code usedDate <= harvestDate < usedDate + safetyIntervalDays}) của vật tư/thuốc BVTV
+     * đã sử dụng trên cùng lô (hoặc toàn trang trại), hệ thống từ chối lưu với thông báo ngày an toàn sớm nhất.
+     */
+    private void validatePhiCompliance(
+            Farm farm,
+            CropSeason season,
+            Integer blockId,
+            LocalDate harvestDate,
+            BigDecimal quantity,
+            BigDecimal discardedQuantity) {
+        if (materialUsageRepository == null || farm == null || farm.getId() == null || harvestDate == null) {
+            return;
+        }
+        // Cho phép ghi nhận các lô thu gom tiêu hủy 100% (không đưa ra thị trường)
+        if (quantity != null && discardedQuantity != null && discardedQuantity.compareTo(quantity) >= 0) {
+            return;
+        }
+        List<MaterialUsage> usages = materialUsageRepository.findByFarmId(farm.getId());
+        if (usages == null || usages.isEmpty()) {
+            return;
+        }
+        ZoneId vnZone = ZoneId.of("Asia/Ho_Chi_Minh");
+        for (MaterialUsage usage : usages) {
+            if (usage.getSafetyIntervalDays() == null || usage.getSafetyIntervalDays() <= 0 || usage.getUsedAt() == null) {
+                continue;
+            }
+            // Nếu lần dùng vật tư gắn với mùa vụ khác thì bỏ qua
+            if (season != null && season.getId() != null
+                    && usage.getFarmingActivity() != null
+                    && usage.getFarmingActivity().getCropSeason() != null
+                    && !season.getId().equals(usage.getFarmingActivity().getCropSeason().getId())) {
+                continue;
+            }
+            // Nếu có chỉ định blockId và vật tư gắn cho một lô cụ thể khác thì bỏ qua
+            if (blockId != null && usage.getBlock() != null && !blockId.equals(usage.getBlock().getId())) {
+                continue;
+            }
+            LocalDate usedDate = usage.getUsedAt().atZone(vnZone).toLocalDate();
+            LocalDate earliestSafeDate = usedDate.plusDays(usage.getSafetyIntervalDays());
+            if (!harvestDate.isBefore(usedDate) && harvestDate.isBefore(earliestSafeDate)) {
+                String materialName = usage.getMaterial() != null ? usage.getMaterial().getMaterialName() : "vật tư BVTV";
+                throw new BadRequestException(
+                        "Vi phạm thời gian cách ly thuốc (PHI - BR-91): '" + materialName + "' sử dụng ngày "
+                                + usedDate + " yêu cầu cách ly " + usage.getSafetyIntervalDays()
+                                + " ngày. Ngày thu hoạch an toàn sớm nhất là " + earliestSafeDate + ".");
+            }
+        }
     }
 
     /**

@@ -18,5 +18,7 @@ public interface InternalAssessmentItemRepository extends JpaRepository<Internal
     List<InternalAssessmentItem> findByInternalAssessmentIdWithCriterion(@Param("assessmentId") Integer assessmentId);
 
     void deleteByInternalAssessmentId(Integer internalAssessmentId);
+
+    boolean existsByAssessmentCriterionId(Integer assessmentCriterionId);
 }
 

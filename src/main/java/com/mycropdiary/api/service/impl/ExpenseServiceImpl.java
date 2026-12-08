@@ -150,13 +150,17 @@ public class ExpenseServiceImpl implements ExpenseService {
             throw new BadRequestException("Số tiền chi phí không được âm");
         }
 
-        // Nếu có gắn mùa vụ, kiểm tra mùa vụ tồn tại và thuộc cùng nông trại
+        // Nếu có gắn mùa vụ, kiểm tra mùa vụ tồn tại, thuộc cùng nông trại và đang mở (BR-08, BR-23, BR-77)
         CropSeason season = null;
         if (request.cropSeasonId() != null) {
             season = cropSeasonRepository.findById(request.cropSeasonId())
                     .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy mùa vụ ID: " + request.cropSeasonId()));
             if (!season.getFarm().getId().equals(farmId)) {
                 throw new BadRequestException("Mùa vụ không thuộc trang trại này");
+            }
+            String st = season.getSeasonStatus();
+            if ("completed".equalsIgnoreCase(st) || "cancelled".equalsIgnoreCase(st) || "archived".equalsIgnoreCase(st)) {
+                throw new BadRequestException("Không thể ghi nhận chi phí cho mùa vụ đã hoàn thành, đã hủy hoặc đã lưu trữ.");
             }
         }
 
@@ -227,12 +231,16 @@ public class ExpenseServiceImpl implements ExpenseService {
             expense.setExpenseDate(request.expenseDate());
         }
 
-        // Nếu thay đổi mùa vụ liên kết, kiểm tra mùa vụ tồn tại và thuộc cùng nông trại
+        // Nếu thay đổi mùa vụ liên kết, kiểm tra mùa vụ tồn tại, thuộc cùng nông trại và đang mở (BR-08, BR-23, BR-77)
         if (request.cropSeasonId() != null) {
             CropSeason season = cropSeasonRepository.findById(request.cropSeasonId())
                     .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy mùa vụ ID: " + request.cropSeasonId()));
             if (!season.getFarm().getId().equals(farmId)) {
                 throw new BadRequestException("Mùa vụ không thuộc trang trại này");
+            }
+            String st = season.getSeasonStatus();
+            if ("completed".equalsIgnoreCase(st) || "cancelled".equalsIgnoreCase(st) || "archived".equalsIgnoreCase(st)) {
+                throw new BadRequestException("Không thể gắn chi phí vào mùa vụ đã hoàn thành, đã hủy hoặc đã lưu trữ.");
             }
             expense.setCropSeason(season);
         }

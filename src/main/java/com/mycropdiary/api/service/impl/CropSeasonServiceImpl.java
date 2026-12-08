@@ -93,8 +93,8 @@ public class CropSeasonServiceImpl implements CropSeasonService {
      */
     @Override
     public CropSeasonRespDTO createCropSeason(Integer userId, Integer farmId, CreateCropSeasonReqDTO request) {
-        // Bước 1: Kiểm tra quyền quản trị/chủ trang trại trước khi cho phép tạo mùa vụ mới
-        farmAccessGuard.requireOwnerOrAdmin(userId, farmId);
+        // Bước 1: Kiểm tra quyền chủ trang trại trước khi cho phép tạo mùa vụ mới (BR-61)
+        farmAccessGuard.requireFarmOwner(userId, farmId);
 
         // Bước 2: Đảm bảo trang trại tồn tại trong hệ thống
         Farm farm = farmRepository.findById(farmId)
@@ -104,7 +104,7 @@ public class CropSeasonServiceImpl implements CropSeasonService {
         if (request.startDate() != null && request.startDate().isBefore(LocalDate.now())) {
             throw new BadRequestException("Ngày bắt đầu mùa vụ không được chọn trong quá khứ.");
         }
-        if (request.endDate() != null && request.endDate().isBefore(request.startDate())) {
+        if (request.endDate() != null && request.startDate() != null && request.endDate().isBefore(request.startDate())) {
             throw new BadRequestException("Ngày kết thúc vụ không thể trước ngày bắt đầu vụ.");
         }
 
@@ -114,9 +114,11 @@ public class CropSeasonServiceImpl implements CropSeasonService {
             throw new ResourceConflictException("Tên mùa vụ '" + trimmedName + "' đã tồn tại trong nông trại này.");
         }
 
-        // Bước 5: Xác thực loại cây trồng được chọn có tồn tại
-        CropCategory category = cropCategoryRepository.findById(request.cropCategoryId())
-                .orElseThrow(() -> new ResourceNotFoundException("Loại cây trồng không tồn tại ID: " + request.cropCategoryId()));
+        // Bước 5: Xác thực loại cây trồng (hỗ trợ cả cropCategoryId hoặc cropCategoryName) và kiểm tra đang hoạt động (BR-05)
+        CropCategory category = resolveCategory(request.cropCategoryId(), request.cropCategoryName());
+        if (!"ACTIVE".equalsIgnoreCase(category.getStatus())) {
+            throw new BadRequestException("Loại cây trồng '" + category.getCategoryName() + "' đang tạm ngưng hoạt động, không thể chọn cho mùa vụ mới (BR-05).");
+        }
 
         // Lấy thực thể người tạo để lưu vết audit (cho phép null nếu không tìm thấy bản ghi user)
         User creator = userRepository.findById(userId).orElse(null);
@@ -127,7 +129,7 @@ public class CropSeasonServiceImpl implements CropSeasonService {
         if (StringUtils.hasText(request.seasonStatus())) {
             initialStatus = request.seasonStatus().trim().toLowerCase();
         } else {
-            initialStatus = !request.startDate().isAfter(LocalDate.now()) ? "active" : "planned";
+            initialStatus = (request.startDate() == null || !request.startDate().isAfter(LocalDate.now())) ? "active" : "planned";
         }
 
         // Bước 7: Khởi tạo entity CropSeason, lưu xuống cơ sở dữ liệu và chuyển đổi sang DTO phản hồi
@@ -159,9 +161,9 @@ public class CropSeasonServiceImpl implements CropSeasonService {
         CropSeason season = cropSeasonRepository.findById(cropSeasonId)
                 .orElseThrow(() -> new ResourceNotFoundException("Mùa vụ canh tác không tồn tại ID: " + cropSeasonId));
 
-        // Bước 2: Lấy ID trang trại chứa mùa vụ và kiểm tra quyền chủ trang trại/quản trị viên
+        // Bước 2: Lấy ID trang trại chứa mùa vụ và kiểm tra quyền chủ trang trại (BR-61)
         Integer farmId = season.getFarm().getId();
-        farmAccessGuard.requireOwnerOrAdmin(userId, farmId);
+        farmAccessGuard.requireFarmOwner(userId, farmId);
 
         // Bước 3: Chặn chỉnh sửa nếu mùa vụ đang diễn ra, đã kết thúc hoặc đã hủy nhằm bảo toàn lịch sử canh tác
         String currentStatus = season.getSeasonStatus();
@@ -175,7 +177,7 @@ public class CropSeasonServiceImpl implements CropSeasonService {
         if (request.startDate() != null && !request.startDate().equals(season.getStartDate()) && request.startDate().isBefore(LocalDate.now())) {
             throw new BadRequestException("Ngày bắt đầu mùa vụ không được chọn trong quá khứ.");
         }
-        if (request.endDate() != null && request.endDate().isBefore(request.startDate())) {
+        if (request.endDate() != null && request.startDate() != null && request.endDate().isBefore(request.startDate())) {
             throw new BadRequestException("Ngày kết thúc vụ không thể trước ngày bắt đầu vụ.");
         }
 
@@ -185,9 +187,11 @@ public class CropSeasonServiceImpl implements CropSeasonService {
             throw new ResourceConflictException("Tên mùa vụ '" + trimmedName + "' đã tồn tại trong nông trại này.");
         }
 
-        // Bước 6: Kiểm tra loại cây trồng mới có tồn tại
-        CropCategory category = cropCategoryRepository.findById(request.cropCategoryId())
-                .orElseThrow(() -> new ResourceNotFoundException("Loại cây trồng không tồn tại ID: " + request.cropCategoryId()));
+        // Bước 6: Kiểm tra loại cây trồng mới (hỗ trợ cả cropCategoryId hoặc cropCategoryName) và đang hoạt động (BR-05)
+        CropCategory category = resolveCategory(request.cropCategoryId(), request.cropCategoryName());
+        if (!"ACTIVE".equalsIgnoreCase(category.getStatus())) {
+            throw new BadRequestException("Loại cây trồng '" + category.getCategoryName() + "' đang tạm ngưng hoạt động, không thể chọn cho mùa vụ (BR-05).");
+        }
 
         // Bước 7: Cập nhật các trường thông tin và lưu xuống cơ sở dữ liệu
         season.setSeasonName(trimmedName);
@@ -214,10 +218,16 @@ public class CropSeasonServiceImpl implements CropSeasonService {
         CropSeason season = cropSeasonRepository.findById(cropSeasonId)
                 .orElseThrow(() -> new ResourceNotFoundException("Mùa vụ canh tác không tồn tại ID: " + cropSeasonId));
 
-        farmAccessGuard.requireOwnerOrAdmin(userId, season.getFarm().getId());
+        farmAccessGuard.requireFarmOwner(userId, season.getFarm().getId());
 
-        // Bước 2: Chuẩn hóa trạng thái mới; nếu chuyển sang hoàn thành mà chưa có ngày kết thúc thì tự chốt bằng ngày hiện tại
+        // Bước 2: Chuẩn hóa trạng thái mới; BR-23: chỉ cho phép lưu trữ (archived) từ trạng thái completed/cancelled
         String newStatus = request.status().trim().toLowerCase();
+        String currentStatus = season.getSeasonStatus();
+        if ("archived".equalsIgnoreCase(newStatus)
+                && !"completed".equalsIgnoreCase(currentStatus)
+                && !"cancelled".equalsIgnoreCase(currentStatus)) {
+            throw new BadRequestException("Chỉ có thể lưu trữ (archived) mùa vụ đã hoàn thành hoặc đã hủy (BR-23).");
+        }
         if ("completed".equalsIgnoreCase(newStatus) && season.getEndDate() == null) {
             season.setEndDate(LocalDate.now());
         }
@@ -312,7 +322,7 @@ public class CropSeasonServiceImpl implements CropSeasonService {
         CropSeason season = cropSeasonRepository.findById(cropSeasonId)
                 .orElseThrow(() -> new ResourceNotFoundException("Mùa vụ canh tác không tồn tại ID: " + cropSeasonId));
 
-        farmAccessGuard.requireOwnerOrAdmin(userId, season.getFarm().getId());
+        farmAccessGuard.requireFarmOwner(userId, season.getFarm().getId());
 
         // Bước 2: Chặn xóa nếu mùa vụ đang diễn ra để tránh gián đoạn vận hành
         String status = season.getSeasonStatus();

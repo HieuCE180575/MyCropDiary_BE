@@ -149,9 +149,11 @@ public class FarmingActivityServiceImpl implements FarmingActivityService {
         CropSeason cropSeason = cropSeasonRepository.findById(request.cropSeasonId())
                 .orElseThrow(() -> new ResourceNotFoundException("Mùa vụ canh tác không tồn tại."));
 
-        // 2. Chặn tạo nhật ký mới nếu mùa vụ đã hoàn thành hoặc đã bị hủy
-        if ("completed".equalsIgnoreCase(cropSeason.getSeasonStatus()) || "cancelled".equalsIgnoreCase(cropSeason.getSeasonStatus())) {
-            throw new BadRequestException("Không thể tạo nhật ký canh tác cho mùa vụ đã hoàn thành hoặc đã bị hủy.");
+        // 2. Chặn tạo nhật ký mới nếu mùa vụ đã hoàn thành, đã bị hủy hoặc đã lưu trữ (BR-69)
+        if ("completed".equalsIgnoreCase(cropSeason.getSeasonStatus())
+                || "cancelled".equalsIgnoreCase(cropSeason.getSeasonStatus())
+                || "archived".equalsIgnoreCase(cropSeason.getSeasonStatus())) {
+            throw new BadRequestException("Không thể tạo nhật ký canh tác cho mùa vụ đã hoàn thành, đã bị hủy hoặc đã lưu trữ.");
         }
 
         // 3. Kiểm tra tính hợp lệ của thời gian bắt đầu (không vượt quá 1 ngày trong tương lai) và thời gian kết thúc
@@ -200,6 +202,10 @@ public class FarmingActivityServiceImpl implements FarmingActivityService {
             }
             Block block = blockRepository.findById(request.blockId())
                     .orElseThrow(() -> new ResourceNotFoundException("Lô đất canh tác không tồn tại."));
+            if (cropSeason.getFarm() != null && block.getZone() != null && block.getZone().getFarm() != null
+                    && !cropSeason.getFarm().getId().equals(block.getZone().getFarm().getId())) {
+                throw new BadRequestException("Lô đất canh tác không thuộc trang trại của mùa vụ này (BR-70).");
+            }
             activity.setBlock(block);
             if (block.getZone() != null) {
                 activity.setZone(block.getZone());
@@ -390,10 +396,12 @@ public class FarmingActivityServiceImpl implements FarmingActivityService {
         FarmingActivity activity = farmingActivityRepository.findById(activityId)
                 .orElseThrow(() -> new ResourceNotFoundException("Nhật ký canh tác không tồn tại."));
 
-        // 2. Chặn chỉnh sửa nếu mùa vụ gắn với hoạt động đã hoàn thành hoặc bị hủy
+        // 2. Chặn chỉnh sửa nếu mùa vụ gắn với hoạt động đã hoàn thành, bị hủy hoặc đã lưu trữ (BR-69)
         CropSeason cropSeason = activity.getCropSeason();
-        if (cropSeason != null && ("completed".equalsIgnoreCase(cropSeason.getSeasonStatus()) || "cancelled".equalsIgnoreCase(cropSeason.getSeasonStatus()))) {
-            throw new BadRequestException("Không thể chỉnh sửa nhật ký canh tác của mùa vụ đã hoàn thành hoặc đã bị hủy.");
+        if (cropSeason != null && ("completed".equalsIgnoreCase(cropSeason.getSeasonStatus())
+                || "cancelled".equalsIgnoreCase(cropSeason.getSeasonStatus())
+                || "archived".equalsIgnoreCase(cropSeason.getSeasonStatus()))) {
+            throw new BadRequestException("Không thể chỉnh sửa nhật ký canh tác của mùa vụ đã hoàn thành, đã bị hủy hoặc đã lưu trữ.");
         }
 
         // 3. Kiểm tra ràng buộc thời gian bắt đầu và kết thúc

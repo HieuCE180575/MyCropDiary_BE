@@ -57,10 +57,13 @@ public class ZoneRiskServiceImpl implements ZoneRiskService {
         Zone zone = accessGuard.requireZoneAccess(currentUserId, zoneId);
         Integer farmId = zone.getFarm().getId();
 
-        // Bước 2: Chuẩn hóa và kiểm tra mức độ rủi ro có nằm trong tập giá trị hợp lệ không
+        // Bước 2: Chuẩn hóa và kiểm tra mức độ rủi ro cùng biện pháp giảm thiểu rủi ro (BR-58)
         String riskLevel = request.riskLevel().toLowerCase().trim();
         if (!VALID_RISK_LEVELS.contains(riskLevel)) {
             throw new BadRequestException("Mức độ rủi ro không hợp lệ. Chỉ chấp nhận: low, medium, high, critical.");
+        }
+        if (request.mitigationPlan() == null || request.mitigationPlan().isBlank()) {
+            throw new BadRequestException("Biện pháp kiểm soát/giảm thiểu rủi ro không được để trống (BR-58).");
         }
 
         // Bước 3: Tìm hồ sơ thành viên đang hoạt động làm người đánh giá (có thể null nếu thao tác bởi System Admin)

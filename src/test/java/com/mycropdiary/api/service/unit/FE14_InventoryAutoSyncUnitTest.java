@@ -243,6 +243,7 @@ public class FE14_InventoryAutoSyncUnitTest {
         when(inputPurchaseRepository.findById(904)).thenReturn(Optional.of(purchase));
         when(inputPurchaseItemRepository.findByInputPurchaseIdWithMaterial(904)).thenReturn(List.of(oldItem));
         when(materialRepository.findById(50)).thenReturn(Optional.of(fertilizerMat));
+        when(warehouseRepository.findById(1)).thenReturn(Optional.of(warehouseA));
         when(inputPurchaseItemRepository.save(any(InputPurchaseItem.class))).thenAnswer(i -> i.getArgument(0));
         when(inventoryRepository.findByWarehouseIdAndMaterialId(1, 50)).thenReturn(Optional.of(inv));
         when(inputPurchaseRepository.save(any(InputPurchase.class))).thenAnswer(i -> i.getArgument(0));

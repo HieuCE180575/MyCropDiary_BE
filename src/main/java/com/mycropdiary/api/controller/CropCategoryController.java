@@ -37,19 +37,19 @@ public class CropCategoryController {
     @Operation(summary = "Thêm mới danh mục cây trồng (Admin)")
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public ApiResp<CropCategoryRespDTO> createCropCategory(@RequestBody CreateCropCategoryReqDTO request) {
+    public ApiResp<CropCategoryRespDTO> createCropCategory(@jakarta.validation.Valid @RequestBody CreateCropCategoryReqDTO request) {
         return ApiResp.ok("Tạo danh mục cây trồng thành công", cropCategoryService.createCropCategory(request));
     }
 
     @Operation(summary = "Cập nhật danh mục cây trồng (Admin)")
     @PutMapping("/{id}")
-    public ApiResp<CropCategoryRespDTO> updateCropCategory(@PathVariable Integer id, @RequestBody UpdateCropCategoryReqDTO request) {
+    public ApiResp<CropCategoryRespDTO> updateCropCategory(@PathVariable Integer id, @jakarta.validation.Valid @RequestBody UpdateCropCategoryReqDTO request) {
         return ApiResp.ok("Cập nhật danh mục cây trồng thành công", cropCategoryService.updateCropCategory(id, request));
     }
 
     @Operation(summary = "Cập nhật trạng thái danh mục cây trồng (Admin)")
     @PatchMapping("/{id}/status")
-    public ApiResp<CropCategoryRespDTO> updateCropCategoryStatus(@PathVariable Integer id, @RequestBody UpdateCropCategoryStatusReqDTO request) {
+    public ApiResp<CropCategoryRespDTO> updateCropCategoryStatus(@PathVariable Integer id, @jakarta.validation.Valid @RequestBody UpdateCropCategoryStatusReqDTO request) {
         return ApiResp.ok("Cập nhật trạng thái danh mục thành công", cropCategoryService.updateCropCategoryStatus(id, request));
     }
 }
