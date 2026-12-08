@@ -1337,11 +1337,11 @@ GO
 -- ============================================================================
 PRINT N'--> Seeding Checklist Runs & Results...';
 SET IDENTITY_INSERT [ChecklistRun] ON;
-INSERT INTO [ChecklistRun] (checklist_run_id, checklist_rule_id, crop_season_id, block_id, assigned_to, run_status, scheduled_at, completed_at)
+INSERT INTO [ChecklistRun] (checklist_run_id, checklist_rule_id, farm_id, crop_season_id, block_id, assigned_to, run_status, scheduled_at, completed_at)
 VALUES
-(1, 1, 1, 1, 2, 'completed', '2026-02-10 07:00:00', '2026-02-10 07:30:00'),
-(2, 2, 2, 3, 2, 'completed', '2025-12-18 14:00:00', '2025-12-18 14:45:00'),
-(3, 4, 1, 1, 2, 'completed', '2026-02-15 08:00:00', '2026-02-15 08:20:00');
+(1, 1, 1, 1, 1, 2, 'completed', '2026-02-10 07:00:00', '2026-02-10 07:30:00'),
+(2, 2, 1, 2, 3, 2, 'completed', '2025-12-18 14:00:00', '2025-12-18 14:45:00'),
+(3, 4, 1, 1, 1, 2, 'completed', '2026-02-15 08:00:00', '2026-02-15 08:20:00');
 SET IDENTITY_INSERT [ChecklistRun] OFF;
 GO
 
