@@ -192,6 +192,12 @@ public class FarmRegistrationServiceImpl implements FarmRegistrationService {
         // Xác minh tài khoản người nộp đơn hợp lệ và đang hoạt động
         User applicantUser = validateAndGetActiveUser(currentUserId);
 
+        // Bắt buộc có ít nhất một tài liệu chứng minh trang trại (không chấp nhận rỗng hoặc mảng "[]")
+        String trimmedDocUrl = request.documentUrl() != null ? request.documentUrl().trim() : "";
+        if (trimmedDocUrl.isEmpty() || "[]".equals(trimmedDocUrl.replaceAll("\\s+", ""))) {
+            throw new BadRequestException("Vui lòng đính kèm ít nhất một tài liệu chứng minh trang trại.");
+        }
+
         // BR-40: Vĩ độ và kinh độ phải được cung cấp cùng nhau hoặc cùng bỏ trống
         if ((request.latitude() == null) != (request.longitude() == null)) {
             throw new com.mycropdiary.api.exception.BadRequestException(

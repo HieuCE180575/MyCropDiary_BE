@@ -8,9 +8,11 @@ public record CreateWarehouseReqDTO(
         @Size(max = 120, message = "Tên kho hàng tối đa 120 ký tự")
         String warehouseName,
 
+        @NotBlank(message = "Loại kho hàng không được để trống")
         @Size(max = 50, message = "Loại kho hàng tối đa 50 ký tự")
         String warehouseType,
 
+        @NotBlank(message = "Địa chỉ / vị trí kho hàng không được để trống")
         String address,
 
         String imageUrl

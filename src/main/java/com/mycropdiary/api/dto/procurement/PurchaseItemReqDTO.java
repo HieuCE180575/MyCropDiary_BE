@@ -26,7 +26,8 @@ public record PurchaseItemReqDTO(
         @DecimalMin(value = "0.00", message = "Đơn giá không được âm")
         BigDecimal unitCost,
 
-        @Schema(description = "ID kho lưu trữ (tùy chọn)", example = "1")
+        @Schema(description = "ID kho lưu trữ", example = "1")
+        @NotNull(message = "Vui lòng chọn kho nhập hàng cho vật tư")
         Integer warehouseId
 ) {
     public PurchaseItemReqDTO(Integer materialId, BigDecimal quantity, BigDecimal unitCost, Integer warehouseId) {

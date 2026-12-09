@@ -20,7 +20,8 @@ public record CreateExpenseReqDTO(
         @DecimalMin(value = "0.0", message = "Số tiền chi phí không được âm")
         BigDecimal amount,
 
-        @Schema(description = "Ngày chi tiêu (mặc định hôm nay)")
+        @Schema(description = "Ngày chi tiêu", example = "2026-01-20")
+        @NotNull(message = "Ngày chi tiêu không được để trống")
         LocalDate expenseDate,
 
         @Schema(description = "ID mùa vụ áp dụng chi phí (tùy chọn)", example = "1")

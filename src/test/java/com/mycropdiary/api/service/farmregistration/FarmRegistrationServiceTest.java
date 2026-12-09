@@ -141,7 +141,7 @@ class FarmRegistrationServiceTest {
                 "",
                 null,
                 "   ",
-                null
+                "https://res.cloudinary.com/demo/image/upload/farm-proof.pdf"
         );
 
         FarmRegistrationRespDTO response = farmRegistrationService.createRegistration(10, request);
@@ -153,7 +153,24 @@ class FarmRegistrationServiceTest {
         assertNull(response.district());
         assertNull(response.ward());
         assertNull(response.description());
-        assertNull(response.documentUrl());
+        assertEquals("https://res.cloudinary.com/demo/image/upload/farm-proof.pdf", response.documentUrl());
+    }
+
+    @Test
+    @DisplayName("createRegistration: Thieu tai lieu chung minh trang trai thi nem BadRequestException")
+    void createRegistration_MissingDocumentUrl_ThrowsBadRequest() {
+        when(userRepository.findById(10)).thenReturn(Optional.of(testUser));
+
+        FarmRegistrationReqDTO emptyReq = new FarmRegistrationReqDTO(
+                "Nong Trai Moi", "456 Duong Hoang Dieu", null, null, null, null, null
+        );
+        FarmRegistrationReqDTO emptyArrayReq = new FarmRegistrationReqDTO(
+                "Nong Trai Moi", "456 Duong Hoang Dieu", null, null, null, null, "[]"
+        );
+
+        assertThrows(BadRequestException.class, () -> farmRegistrationService.createRegistration(10, emptyReq));
+        assertThrows(BadRequestException.class, () -> farmRegistrationService.createRegistration(10, emptyArrayReq));
+        verify(farmRegistrationRepository, never()).save(any());
     }
 
     @Test
