@@ -253,8 +253,8 @@ public class FarmTaskServiceImpl implements FarmTaskService {
             List<FarmWorker> workers = farmWorkerRepository.findByIdInAndFarmId(request.assignedWorkerIds(), farmId);
             for (FarmWorker worker : workers) {
                 TaskAssignment assignment = new TaskAssignment(savedTask, worker, creator, "assigned");
-                taskAssignmentRepository.save(assignment);
-                savedTask.addAssignment(assignment);
+                TaskAssignment managed = taskAssignmentRepository.save(assignment);
+                savedTask.addAssignment(managed != null ? managed : assignment);
             }
         }
 
@@ -347,8 +347,8 @@ public class FarmTaskServiceImpl implements FarmTaskService {
             List<FarmWorker> workers = farmWorkerRepository.findByIdInAndFarmId(request.assignedWorkerIds(), farmId);
             for (FarmWorker worker : workers) {
                 TaskAssignment assignment = new TaskAssignment(updated, worker, currentUser, "assigned");
-                taskAssignmentRepository.save(assignment);
-                updated.addAssignment(assignment);
+                TaskAssignment managed = taskAssignmentRepository.save(assignment);
+                updated.addAssignment(managed != null ? managed : assignment);
             }
         }
 

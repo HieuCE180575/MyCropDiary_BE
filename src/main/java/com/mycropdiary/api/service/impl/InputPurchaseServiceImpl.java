@@ -405,8 +405,10 @@ public class InputPurchaseServiceImpl implements InputPurchaseService {
         if (warehouseId != null) {
             targetInventory = inventoryRepository.findByWarehouseIdAndMaterialId(warehouseId, material.getId()).orElse(null);
         }
-        // Fallback: nếu chưa tìm thấy theo kho chỉ định, tìm bản ghi tồn kho đầu tiên của vật tư trong nông trại
-        if (targetInventory == null) {
+        // Chỉ fallback sang kho khác trong farm nếu không chỉ định warehouseId (hoặc đang hoàn trừ delta < 0).
+        // Khi nhập thêm (delta > 0) vào một kho cụ thể (warehouseId != null) mà kho đó chưa có vật tư này,
+        // phải tạo mới bản ghi tồn kho ngay tại đúng kho đích thay vì cộng nhầm sang kho cũ.
+        if (targetInventory == null && (warehouseId == null || delta.compareTo(BigDecimal.ZERO) < 0)) {
             targetInventory = inventoryRepository.findByFarmId(farmId).stream()
                     .filter(inv -> inv.getMaterial() != null && material.getId().equals(inv.getMaterial().getId()))
                     .findFirst()
