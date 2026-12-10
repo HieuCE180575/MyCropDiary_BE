@@ -19,6 +19,7 @@ import com.mycropdiary.api.repository.FarmMemberRepository;
 import com.mycropdiary.api.repository.FarmRepository;
 import com.mycropdiary.api.repository.cultivation.AssessmentCriterionRepository;
 import com.mycropdiary.api.repository.cultivation.FarmWorkerRepository;
+import com.mycropdiary.api.repository.cultivation.InternalAssessmentItemRepository;
 import com.mycropdiary.api.repository.cultivation.TrainingAttendeeRepository;
 import com.mycropdiary.api.repository.cultivation.TrainingRecordRepository;
 import com.mycropdiary.api.service.impl.TrainingRecordServiceImpl;
@@ -64,6 +65,9 @@ public class FE09_TrainingRecordAndVietGapCriterionUnitTest {
 
     @Mock
     private AssessmentCriterionRepository criterionRepository;
+
+    @Mock
+    private InternalAssessmentItemRepository internalAssessmentItemRepository;
 
     @Mock
     private FarmAccessGuard accessGuard;
@@ -298,6 +302,75 @@ public class FE09_TrainingRecordAndVietGapCriterionUnitTest {
         assertEquals("Mô tả mới", resp.description());
 
         verify(accessGuard).requireFarmOwner(10, 1);
+    }
+
+    @Test
+    @DisplayName("UC-29.6 / BR-84: Cập nhật tiêu chí trùng tên với tiêu chí khác trong trang trại -> Ném BadRequestException (MSG-046)")
+    void updateCriterion_duplicateNameThrows() {
+        AssessmentCriterion existing = new AssessmentCriterion(
+                testFarm,
+                "Quản lý đất",
+                "Mô tả cũ",
+                new BigDecimal("100.00"),
+                true
+        );
+        ReflectionTestUtils.setField(existing, "id", 70);
+
+        when(criterionRepository.findById(70)).thenReturn(Optional.of(existing));
+        when(criterionRepository.existsByFarmIdAndCriterionNameIgnoreCase(1, "Kiểm soát nước tưới")).thenReturn(true);
+
+        UpdateVietGapCriterionReqDTO req = new UpdateVietGapCriterionReqDTO(
+                "Kiểm soát nước tưới",
+                null,
+                null,
+                null,
+                null
+        );
+
+        assertThrows(BadRequestException.class, () -> criterionService.updateCriterion(10, 70, req));
+        verify(accessGuard).requireFarmOwner(10, 1);
+        verify(criterionRepository, never()).save(any(AssessmentCriterion.class));
+    }
+
+    @Test
+    @DisplayName("UC-29.7: Xóa tiêu chí đánh giá nội bộ chưa từng được sử dụng -> Thành công")
+    void deleteCriterion_unused_deletesSuccessfully() {
+        AssessmentCriterion unused = new AssessmentCriterion(
+                testFarm,
+                "Tiêu chí tạm",
+                "Mô tả",
+                new BigDecimal("50.00"),
+                true
+        );
+        ReflectionTestUtils.setField(unused, "id", 71);
+
+        when(criterionRepository.findById(71)).thenReturn(Optional.of(unused));
+        when(internalAssessmentItemRepository.existsByAssessmentCriterionId(71)).thenReturn(false);
+
+        criterionService.deleteCriterion(10, 71);
+
+        verify(accessGuard).requireFarmOwner(10, 1);
+        verify(criterionRepository).delete(unused);
+    }
+
+    @Test
+    @DisplayName("UC-29.7 / BR-20: Chặn xóa cứng tiêu chí đã có lịch sử đánh giá nội bộ -> Ném BadRequestException")
+    void deleteCriterion_referencedByAssessment_throwsBadRequest() {
+        AssessmentCriterion used = new AssessmentCriterion(
+                testFarm,
+                "Quản lý phân bón",
+                "Mô tả",
+                new BigDecimal("100.00"),
+                true
+        );
+        ReflectionTestUtils.setField(used, "id", 72);
+
+        when(criterionRepository.findById(72)).thenReturn(Optional.of(used));
+        when(internalAssessmentItemRepository.existsByAssessmentCriterionId(72)).thenReturn(true);
+
+        assertThrows(BadRequestException.class, () -> criterionService.deleteCriterion(10, 72));
+        verify(accessGuard).requireFarmOwner(10, 1);
+        verify(criterionRepository, never()).delete(any(AssessmentCriterion.class));
     }
 }
 

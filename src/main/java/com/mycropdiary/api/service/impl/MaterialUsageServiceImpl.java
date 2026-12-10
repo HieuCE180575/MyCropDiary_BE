@@ -27,8 +27,11 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Service triển khai nghiệp vụ nhật ký sử dụng vật tư canh tác (UC-25, {@link MaterialUsageService}).
@@ -63,6 +66,20 @@ public class MaterialUsageServiceImpl implements MaterialUsageService {
     /** Repository tồn kho (tùy chọn, dùng để tự động trừ và hoàn trả tồn kho khi sử dụng vật tư). */
     @Autowired(required = false)
     private InventoryRepository inventoryRepository;
+
+    /** Repository lịch sử biến động tồn kho (tùy chọn, lưu vết phân bổ trừ/hoàn kho thực tế theo từng kho — DF-028/DF-029). */
+    @Autowired(required = false)
+    private InventoryTransactionRepository inventoryTransactionRepository;
+
+    private static final String REF_TYPE_MATERIAL_USAGE = "material_usage";
+
+    /**
+     * Bản ghi nội bộ lưu chính xác lượng đã thực sự trừ tại từng kho cho một bản ghi {@link MaterialUsage}
+     * (dùng kèm {@link InventoryTransactionRepository} để xử lý trường hợp tồn kho bằng 0 hoặc môi trường unit test không inject transaction repo).
+     */
+    private record DeductionAllocation(Integer inventoryId, Integer warehouseId, Integer materialId, BigDecimal deductedQuantity) {}
+
+    private final Map<Integer, List<DeductionAllocation>> deductionAllocations = new ConcurrentHashMap<>();
 
     /**
      * Constructor rút gọn (không yêu cầu {@link FarmRepository}, thường dùng cho unit test).
@@ -219,8 +236,8 @@ public class MaterialUsageServiceImpl implements MaterialUsageService {
         usage.setSafetyIntervalDays(request.safetyIntervalDays());
 
         MaterialUsage savedUsage = materialUsageRepository.save(usage);
-        // Trừ số lượng đã quy đổi khỏi tồn kho của nông trại
-        deductInventoryStock(farm.getId(), material.getId(), convertedQuantity);
+        // Trừ số lượng đã quy đổi khỏi tồn kho của nông trại và lưu vết phân bổ thực trừ theo từng kho (DF-028, DF-029)
+        deductInventoryStock(savedUsage.getId(), farm.getId(), material.getId(), convertedQuantity, userId);
         return mapToResponse(savedUsage);
     }
 
@@ -344,14 +361,14 @@ public class MaterialUsageServiceImpl implements MaterialUsageService {
             usage.setNotes(request.notes().trim());
         }
 
-        // Lưu thay đổi rồi đồng bộ tồn kho: hoàn trả lượng cũ trước, sau đó trừ lượng mới
+        // Lưu thay đổi rồi đồng bộ tồn kho: hoàn trả đúng lượng thực trừ theo từng kho cũ trước, sau đó trừ lượng mới
         MaterialUsage savedUsage = materialUsageRepository.save(usage);
         if (farm != null) {
             if (oldMaterialId != null && oldQuantity != null) {
-                restoreInventoryStock(farm.getId(), oldMaterialId, oldQuantity);
+                restoreInventoryStock(savedUsage.getId(), farm.getId(), oldMaterialId, oldQuantity, userId);
             }
             if (savedUsage.getMaterial() != null && savedUsage.getQuantity() != null) {
-                deductInventoryStock(farm.getId(), savedUsage.getMaterial().getId(), savedUsage.getQuantity());
+                deductInventoryStock(savedUsage.getId(), farm.getId(), savedUsage.getMaterial().getId(), savedUsage.getQuantity(), userId);
             }
         }
         return mapToResponse(savedUsage);
@@ -521,7 +538,8 @@ public class MaterialUsageServiceImpl implements MaterialUsageService {
                     .orElseThrow(() -> new ForbiddenException("Bạn không có quyền thao tác trên trang trại này."));
         }
 
-        // Thu thập thông tin nông trại, vật tư và số lượng trước khi xóa để hoàn trả tồn kho
+        // Thu thập thông tin nông trại, vật tư và số lượng trước khi xóa để hoàn trả tồn kho chính xác
+        Integer deletedUsageId = usage.getId();
         Integer restoreFarmId = usage.getFarm() != null
                 ? usage.getFarm().getId()
                 : (activity != null && activity.getCropSeason() != null && activity.getCropSeason().getFarm() != null
@@ -530,25 +548,29 @@ public class MaterialUsageServiceImpl implements MaterialUsageService {
         Integer restoreMaterialId = usage.getMaterial() != null ? usage.getMaterial().getId() : null;
         BigDecimal restoreQuantity = usage.getQuantity();
 
-        // Xóa bản ghi nhật ký và hoàn trả lại số lượng vào tồn kho
+        // Xóa bản ghi nhật ký và hoàn trả lại chính xác số lượng thực trừ về từng kho nguồn (DF-028, DF-029)
         materialUsageRepository.delete(usage);
 
         if (restoreFarmId != null && restoreMaterialId != null && restoreQuantity != null) {
-            restoreInventoryStock(restoreFarmId, restoreMaterialId, restoreQuantity);
+            restoreInventoryStock(deletedUsageId, restoreFarmId, restoreMaterialId, restoreQuantity, userId);
         }
     }
 
     /**
-     * Trừ số lượng vật tư đã sử dụng khỏi tồn kho của nông trại.
+     * Trừ số lượng vật tư đã sử dụng khỏi tồn kho của nông trại và ghi nhận lượng thực trừ tại từng kho nguồn.
      * <p>
      * Sắp xếp các bản ghi tồn kho của vật tư đó theo số lượng tồn giảm dần và trừ lần lượt
      * cho đến khi đủ lượng {@code amount}; tồn kho ở từng kho được chặn ở mức 0 (không để âm).
+     * Lượng thực trừ trên từng kho được lưu tách biệt với số lượng ghi nhật ký để đảm bảo khi sửa/xóa
+     * chỉ hoàn đúng lượng đã thực trừ và trả về đúng kho nguồn (DF-028, DF-029).
      *
-     * @param farmId     ID nông trại
-     * @param materialId ID vật tư cần trừ kho
-     * @param amount     số lượng cần trừ (> 0)
+     * @param usageId         ID bản ghi {@link MaterialUsage} liên kết
+     * @param farmId          ID nông trại
+     * @param materialId      ID vật tư cần trừ kho
+     * @param amount          số lượng cần trừ (> 0)
+     * @param createdByUserId ID người thực hiện thao tác
      */
-    private void deductInventoryStock(Integer farmId, Integer materialId, BigDecimal amount) {
+    private void deductInventoryStock(Integer usageId, Integer farmId, Integer materialId, BigDecimal amount, Integer createdByUserId) {
         if (inventoryRepository == null || farmId == null || materialId == null || amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
             return;
         }
@@ -563,43 +585,169 @@ public class MaterialUsageServiceImpl implements MaterialUsageService {
                 .toList();
         // Trừ dần lượng remaining qua từng kho; đảm bảo tồn kho không bao giờ giảm xuống dưới 0
         BigDecimal remaining = amount;
+        List<DeductionAllocation> allocations = new ArrayList<>();
         for (Inventory inv : candidates) {
             if (remaining.compareTo(BigDecimal.ZERO) <= 0) break;
             BigDecimal current = inv.getQuantityOnHand() != null ? inv.getQuantityOnHand() : BigDecimal.ZERO;
             if (current.compareTo(BigDecimal.ZERO) <= 0) continue;
+            BigDecimal deducted;
             if (current.compareTo(remaining) >= 0) {
                 // Kho hiện tại đủ đáp ứng phần còn lại
+                deducted = remaining;
                 inv.setQuantityOnHand(current.subtract(remaining));
                 remaining = BigDecimal.ZERO;
             } else {
                 // Kho hiện tại chỉ đáp ứng một phần -> trừ hết về 0 và tiếp tục trừ ở kho kế tiếp
+                deducted = current;
                 remaining = remaining.subtract(current);
                 inv.setQuantityOnHand(BigDecimal.ZERO);
             }
             inventoryRepository.save(inv);
+            Integer whId = inv.getWarehouse() != null ? inv.getWarehouse().getId() : null;
+            allocations.add(new DeductionAllocation(inv.getId(), whId, materialId, deducted));
+
+            if (inventoryTransactionRepository != null && usageId != null && inv.getId() != null) {
+                inventoryTransactionRepository.save(new InventoryTransaction(
+                        inv,
+                        "usage",
+                        deducted.negate(),
+                        REF_TYPE_MATERIAL_USAGE,
+                        usageId,
+                        "Auto-deduct stock on MaterialUsage #" + usageId,
+                        createdByUserId
+                ));
+            }
+        }
+        if (usageId != null) {
+            deductionAllocations.put(usageId, List.copyOf(allocations));
         }
     }
 
     /**
-     * Hoàn trả số lượng vật tư vào tồn kho của nông trại (khi cập nhật hoặc xóa bản ghi sử dụng vật tư).
+     * Hoàn trả chính xác số lượng vật tư thực trừ về từng kho nguồn ban đầu (khi cập nhật hoặc xóa nhật ký sử dụng vật tư).
+     * <p>
+     * Thứ tự ưu tiên xác định phân bổ hoàn kho:
+     * <ol>
+     *     <li>Truy vấn lịch sử giao dịch {@link InventoryTransaction} gắn với {@code material_usage_id} (bền vững trong CSDL).</li>
+     *     <li>Bản ghi phân bổ trong bộ nhớ {@code deductionAllocations} (xử lý trường hợp tồn kho bằng 0 khi xuất hoặc unit test).</li>
+     *     <li>Fallback tương thích ngược theo {@code fallbackAmount} đối với bản ghi cũ chưa có dữ liệu phân bổ.</li>
+     * </ol>
      *
-     * @param farmId     ID nông trại
-     * @param materialId ID vật tư cần cộng hoàn trả
-     * @param amount     số lượng hoàn trả (> 0)
+     * @param usageId         ID bản ghi {@link MaterialUsage} bị cập nhật/xóa
+     * @param farmId          ID nông trại
+     * @param materialId      ID vật tư cần hoàn trả
+     * @param fallbackAmount  số lượng nhật ký dùng làm fallback nếu không có lịch sử phân bổ (> 0)
+     * @param createdByUserId ID người thực hiện thao tác
      */
-    private void restoreInventoryStock(Integer farmId, Integer materialId, BigDecimal amount) {
-        if (inventoryRepository == null || farmId == null || materialId == null || amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
+    private void restoreInventoryStock(
+            Integer usageId,
+            Integer farmId,
+            Integer materialId,
+            BigDecimal fallbackAmount,
+            Integer createdByUserId) {
+        if (inventoryRepository == null || farmId == null || materialId == null) {
             return;
         }
-        // Cộng hoàn trả vào bản ghi tồn kho đầu tiên tìm thấy của vật tư đó trong nông trại
+
+        // 1. Ưu tiên đọc lịch sử phân bổ thực trừ đã lưu trong bảng [InventoryTransaction]
+        if (inventoryTransactionRepository != null && usageId != null) {
+            List<InventoryTransaction> txs = inventoryTransactionRepository
+                    .findByReferenceTypeAndReferenceIdOrderByIdAsc(REF_TYPE_MATERIAL_USAGE, usageId);
+            if (txs != null && !txs.isEmpty()) {
+                deductionAllocations.remove(usageId);
+                Map<Integer, BigDecimal> netDeductedByInventory = new LinkedHashMap<>();
+                Map<Integer, Inventory> inventoryById = new LinkedHashMap<>();
+                for (InventoryTransaction tx : txs) {
+                    if (tx.getInventory() == null || tx.getInventory().getId() == null || tx.getQuantityChange() == null) {
+                        continue;
+                    }
+                    Integer invId = tx.getInventory().getId();
+                    inventoryById.putIfAbsent(invId, tx.getInventory());
+                    // quantityChange âm là xuất trừ kho, dương là hoàn trả -> đảo dấu để tính lượng ròng đang bị trừ
+                    netDeductedByInventory.merge(invId, tx.getQuantityChange().negate(), BigDecimal::add);
+                }
+                for (Map.Entry<Integer, BigDecimal> entry : netDeductedByInventory.entrySet()) {
+                    BigDecimal toRestore = entry.getValue();
+                    if (toRestore.compareTo(BigDecimal.ZERO) <= 0) {
+                        continue;
+                    }
+                    Inventory inv = inventoryRepository.findById(entry.getKey()).orElse(inventoryById.get(entry.getKey()));
+                    if (inv != null) {
+                        BigDecimal current = inv.getQuantityOnHand() != null ? inv.getQuantityOnHand() : BigDecimal.ZERO;
+                        inv.setQuantityOnHand(current.add(toRestore));
+                        inventoryRepository.save(inv);
+                        inventoryTransactionRepository.save(new InventoryTransaction(
+                                inv,
+                                "return",
+                                toRestore,
+                                REF_TYPE_MATERIAL_USAGE,
+                                usageId,
+                                "Auto-restore exact deducted stock on MaterialUsage #" + usageId,
+                                createdByUserId
+                        ));
+                    }
+                }
+                return;
+            }
+        }
+
+        // 2. Nếu có phân bổ thực trừ theo từng kho đã ghi nhận cho bản ghi này -> hoàn chính xác về đúng kho nguồn (DF-028, DF-029)
+        List<DeductionAllocation> tracked = usageId != null ? deductionAllocations.remove(usageId) : null;
+        if (tracked != null) {
+            if (tracked.isEmpty()) {
+                // Lúc tạo nhật ký tồn kho thực tế bằng 0 -> không hoàn trả để tránh phình tồn kho (DF-028)
+                return;
+            }
+            List<Inventory> farmInventories = inventoryRepository.findByFarmId(farmId);
+            for (DeductionAllocation alloc : tracked) {
+                if (alloc.deductedQuantity() == null || alloc.deductedQuantity().compareTo(BigDecimal.ZERO) <= 0) {
+                    continue;
+                }
+                Optional<Inventory> targetOpt = findTargetInventoryForAllocation(farmInventories, alloc);
+                targetOpt.ifPresent(inv -> {
+                    BigDecimal current = inv.getQuantityOnHand() != null ? inv.getQuantityOnHand() : BigDecimal.ZERO;
+                    inv.setQuantityOnHand(current.add(alloc.deductedQuantity()));
+                    inventoryRepository.save(inv);
+                });
+            }
+            return;
+        }
+
+        // 3. Fallback tương thích ngược cho dữ liệu cũ chưa có lịch sử phân bổ theo kho
+        if (fallbackAmount == null || fallbackAmount.compareTo(BigDecimal.ZERO) <= 0) {
+            return;
+        }
         inventoryRepository.findByFarmId(farmId).stream()
                 .filter(inv -> inv.getMaterial() != null && materialId.equals(inv.getMaterial().getId()))
                 .findFirst()
                 .ifPresent(inv -> {
                     BigDecimal current = inv.getQuantityOnHand() != null ? inv.getQuantityOnHand() : BigDecimal.ZERO;
-                    inv.setQuantityOnHand(current.add(amount));
+                    inv.setQuantityOnHand(current.add(fallbackAmount));
                     inventoryRepository.save(inv);
                 });
+    }
+
+    private Optional<Inventory> findTargetInventoryForAllocation(List<Inventory> farmInventories, DeductionAllocation alloc) {
+        if (alloc.inventoryId() != null) {
+            Optional<Inventory> byInvId = farmInventories.stream()
+                    .filter(inv -> alloc.inventoryId().equals(inv.getId()))
+                    .findFirst();
+            if (byInvId.isPresent()) {
+                return byInvId;
+            }
+        }
+        if (alloc.warehouseId() != null) {
+            Optional<Inventory> byWarehouse = farmInventories.stream()
+                    .filter(inv -> inv.getWarehouse() != null && alloc.warehouseId().equals(inv.getWarehouse().getId())
+                            && inv.getMaterial() != null && alloc.materialId().equals(inv.getMaterial().getId()))
+                    .findFirst();
+            if (byWarehouse.isPresent()) {
+                return byWarehouse;
+            }
+        }
+        return farmInventories.stream()
+                .filter(inv -> inv.getMaterial() != null && alloc.materialId().equals(inv.getMaterial().getId()))
+                .findFirst();
     }
 
     /**

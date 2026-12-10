@@ -436,4 +436,81 @@ public class FE14_InventoryAutoSyncUnitTest {
         verify(materialUsageRepository).delete(existing);
         verify(inventoryRepository).save(invFert);
     }
+
+    @Test
+    @DisplayName("FE14_SYNC_UTC13 [Boundary] - Xóa nhật ký sử dụng vượt tồn kho (30 -> dùng 100 -> 0 -> xóa) chỉ hoàn đúng lượng thực trừ 30 kg, không phình thành 100 kg (DF-028)")
+    void UTC13_deleteMaterialUsage_afterOverStockUsage_restoresExactActualDeductedQuantity() {
+        Inventory invA = new Inventory(warehouseA, fertilizerMat, new BigDecimal("30.000"), BigDecimal.ZERO);
+        invA.setId(501);
+        CreateMaterialUsageReqDTO req = new CreateMaterialUsageReqDTO(
+                40, 50, null, LocalDateTime.now().minusMinutes(5),
+                new BigDecimal("100.000"), "kg", "2kg/luống", "Bón lót", 0, "Vượt tồn kho DF-028"
+        );
+        final MaterialUsage[] savedHolder = new MaterialUsage[1];
+        when(farmingActivityRepository.findById(40)).thenReturn(Optional.of(activity));
+        when(farmMemberRepository.findByFarmIdAndUserIdAndStatus(10, 100, "active")).thenReturn(Optional.of(ownerMember));
+        when(materialRepository.findById(50)).thenReturn(Optional.of(fertilizerMat));
+        when(materialUsageRepository.save(any(MaterialUsage.class))).thenAnswer(i -> {
+            MaterialUsage u = i.getArgument(0);
+            u.setId(706);
+            savedHolder[0] = u;
+            return u;
+        });
+        when(inventoryRepository.findByFarmId(10)).thenReturn(List.of(invA));
+
+        MaterialUsageRespDTO created = materialUsageService.createMaterialUsage(100, req);
+
+        // Nhật ký giữ nguyên 100 kg, tồn kho sàn về 0 kg (lượng thực trừ = 30 kg)
+        assertNotNull(created);
+        assertEquals(0, new BigDecimal("100.000").compareTo(created.quantity()));
+        assertEquals(0, BigDecimal.ZERO.compareTo(invA.getQuantityOnHand()));
+
+        // Xóa nhật ký -> chỉ hoàn đúng 30 kg đã thực trừ về Kho A (30 -> 0 -> 30 kg, không phình thành 100 kg)
+        when(materialUsageRepository.findById(706)).thenReturn(Optional.of(savedHolder[0]));
+        materialUsageService.deleteMaterialUsage(100, 706);
+
+        assertEquals(0, new BigDecimal("30.000").compareTo(invA.getQuantityOnHand()));
+        verify(materialUsageRepository).delete(savedHolder[0]);
+        verify(inventoryRepository, times(2)).save(invA);
+    }
+
+    @Test
+    @DisplayName("FE14_SYNC_UTC14 [Boundary] - Xóa nhật ký sử dụng trừ liên kho (Kho B 30 + Kho A 20 -> dùng 40 -> 0, 10 -> xóa) hoàn đúng từng kho nguồn Kho B 30, Kho A 20 (DF-029)")
+    void UTC14_deleteMaterialUsage_afterMultiWarehouseDeduction_restoresExactQuantityToEachOriginalWarehouse() {
+        Inventory invA = new Inventory(warehouseA, fertilizerMat, new BigDecimal("20.000"), BigDecimal.ZERO);
+        invA.setId(502);
+        Inventory invB = new Inventory(warehouseB, fertilizerMat, new BigDecimal("30.000"), BigDecimal.ZERO);
+        invB.setId(503);
+        CreateMaterialUsageReqDTO req = new CreateMaterialUsageReqDTO(
+                40, 50, null, LocalDateTime.now().minusMinutes(5),
+                new BigDecimal("40.000"), "kg", "1kg/luống", "Rải đều", 0, "Trừ liên kho DF-029"
+        );
+        final MaterialUsage[] savedHolder = new MaterialUsage[1];
+        when(farmingActivityRepository.findById(40)).thenReturn(Optional.of(activity));
+        when(farmMemberRepository.findByFarmIdAndUserIdAndStatus(10, 100, "active")).thenReturn(Optional.of(ownerMember));
+        when(materialRepository.findById(50)).thenReturn(Optional.of(fertilizerMat));
+        when(materialUsageRepository.save(any(MaterialUsage.class))).thenAnswer(i -> {
+            MaterialUsage u = i.getArgument(0);
+            u.setId(707);
+            savedHolder[0] = u;
+            return u;
+        });
+        when(inventoryRepository.findByFarmId(10)).thenReturn(List.of(invA, invB));
+
+        materialUsageService.createMaterialUsage(100, req);
+
+        // Trừ ưu tiên kho tồn lớn hơn: Kho B (30 -> 0), Kho A (20 -> 10)
+        assertEquals(0, BigDecimal.ZERO.compareTo(invB.getQuantityOnHand()));
+        assertEquals(0, new BigDecimal("10.000").compareTo(invA.getQuantityOnHand()));
+
+        // Xóa nhật ký -> hoàn trả chính xác về từng kho nguồn: Kho B (0 -> 30), Kho A (10 -> 20)
+        when(materialUsageRepository.findById(707)).thenReturn(Optional.of(savedHolder[0]));
+        materialUsageService.deleteMaterialUsage(100, 707);
+
+        assertEquals(0, new BigDecimal("30.000").compareTo(invB.getQuantityOnHand()));
+        assertEquals(0, new BigDecimal("20.000").compareTo(invA.getQuantityOnHand()));
+        verify(materialUsageRepository).delete(savedHolder[0]);
+        verify(inventoryRepository, times(2)).save(invA);
+        verify(inventoryRepository, times(2)).save(invB);
+    }
 }
