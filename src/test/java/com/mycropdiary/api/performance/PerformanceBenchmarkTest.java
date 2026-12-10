@@ -432,7 +432,7 @@ public class PerformanceBenchmarkTest {
 
     @Test
     @Order(9)
-    @DisplayName("PT-09: 100 Concurrent Authenticated Users Load Test on 100k-row DB — 0% Error Rate, Avg <= 2,000 ms")
+    @DisplayName("PT-09: 100 Concurrent Authenticated Requests (25-Thread Worker Pool) on 100k-row DB — 0% Error Rate, Avg <= 2,000 ms")
     void pt09_concurrentUsersLoadTest() throws Exception {
         ExecutorService pool = Executors.newFixedThreadPool(25);
         CountDownLatch startGate = new CountDownLatch(1);
@@ -480,7 +480,7 @@ public class PerformanceBenchmarkTest {
         assertThat(latencies).hasSize(CONCURRENT_USERS);
 
         BenchmarkStat stat = computeStat("PT-09",
-                "100 Concurrent Authenticated Users Load Test (mixed read/summary on 100k-row DB)",
+                "100 Concurrent Authenticated Requests (25-thread pool, mixed read/summary on 100k-row DB)",
                 CONCURRENT_USERS, 2000, 4000, latencies, (CONCURRENT_USERS * 1000.0) / wallMs);
         results.add(stat.toMap());
         printStat(stat);
