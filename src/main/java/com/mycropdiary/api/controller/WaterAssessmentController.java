@@ -4,6 +4,8 @@ import com.mycropdiary.api.dto.common.ApiResp;
 import com.mycropdiary.api.dto.water.CreateWaterReqDTO;
 import com.mycropdiary.api.dto.water.UpdateWaterReqDTO;
 import com.mycropdiary.api.dto.water.WaterAssessmentRespDTO;
+import com.mycropdiary.api.dto.water.WaterSourceReqDTO;
+import com.mycropdiary.api.dto.water.WaterSourceRespDTO;
 import com.mycropdiary.api.service.WaterAssessmentService;
 import com.mycropdiary.api.util.SecurityUtils;
 import io.swagger.v3.oas.annotations.Operation;
@@ -25,6 +27,40 @@ public class WaterAssessmentController {
     public WaterAssessmentController(WaterAssessmentService waterService, SecurityUtils securityUtils) {
         this.waterService = waterService;
         this.securityUtils = securityUtils;
+    }
+
+    @Operation(summary = "Danh sách nguồn nước của trang trại (List Farm Water Sources)")
+    @GetMapping("/farms/{farmId}/water-sources")
+    public ApiResp<List<WaterSourceRespDTO>> getFarmWaterSources(@PathVariable Integer farmId) {
+        Integer currentUserId = securityUtils.getRequiredCurrentUserId();
+        return ApiResp.ok("Danh sách nguồn nước trang trại", waterService.getFarmWaterSources(currentUserId, farmId));
+    }
+
+    @Operation(summary = "Thêm mới nguồn nước trang trại (Create Water Source)")
+    @PostMapping("/farms/{farmId}/water-sources")
+    @ResponseStatus(HttpStatus.CREATED)
+    public ApiResp<WaterSourceRespDTO> createWaterSource(
+            @PathVariable Integer farmId,
+            @Valid @RequestBody WaterSourceReqDTO request) {
+        Integer currentUserId = securityUtils.getRequiredCurrentUserId();
+        return ApiResp.ok("Thêm nguồn nước thành công", waterService.createWaterSource(currentUserId, farmId, request));
+    }
+
+    @Operation(summary = "Cập nhật nguồn nước trang trại (Update Water Source)")
+    @PutMapping("/water-sources/{waterSourceId}")
+    public ApiResp<WaterSourceRespDTO> updateWaterSource(
+            @PathVariable Integer waterSourceId,
+            @Valid @RequestBody WaterSourceReqDTO request) {
+        Integer currentUserId = securityUtils.getRequiredCurrentUserId();
+        return ApiResp.ok("Cập nhật nguồn nước thành công", waterService.updateWaterSource(currentUserId, waterSourceId, request));
+    }
+
+    @Operation(summary = "Xóa nguồn nước chưa gắn phiếu đánh giá (Delete Water Source)")
+    @DeleteMapping("/water-sources/{waterSourceId}")
+    public ApiResp<Void> deleteWaterSource(@PathVariable Integer waterSourceId) {
+        Integer currentUserId = securityUtils.getRequiredCurrentUserId();
+        waterService.deleteWaterSource(currentUserId, waterSourceId);
+        return ApiResp.ok("Đã xóa nguồn nước thành công", null);
     }
 
     @Operation(summary = "Tạo mới đánh giá chất lượng nguồn nước theo Block (Record Water Assessment)")

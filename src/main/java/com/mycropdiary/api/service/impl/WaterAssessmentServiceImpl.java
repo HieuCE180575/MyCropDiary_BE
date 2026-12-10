@@ -3,6 +3,8 @@ package com.mycropdiary.api.service.impl;
 import com.mycropdiary.api.dto.water.CreateWaterReqDTO;
 import com.mycropdiary.api.dto.water.UpdateWaterReqDTO;
 import com.mycropdiary.api.dto.water.WaterAssessmentRespDTO;
+import com.mycropdiary.api.dto.water.WaterSourceReqDTO;
+import com.mycropdiary.api.dto.water.WaterSourceRespDTO;
 import com.mycropdiary.api.entity.Block;
 import com.mycropdiary.api.entity.Farm;
 import com.mycropdiary.api.entity.FarmMember;
@@ -11,10 +13,12 @@ import com.mycropdiary.api.entity.WaterSource;
 import com.mycropdiary.api.exception.BadRequestException;
 import com.mycropdiary.api.exception.ResourceNotFoundException;
 import com.mycropdiary.api.repository.FarmMemberRepository;
+import com.mycropdiary.api.repository.FarmRepository;
 import com.mycropdiary.api.repository.WaterAssessmentRepository;
 import com.mycropdiary.api.repository.WaterSourceRepository;
 import com.mycropdiary.api.service.WaterAssessmentService;
 import com.mycropdiary.api.util.FarmAccessGuard;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -39,18 +43,124 @@ public class WaterAssessmentServiceImpl implements WaterAssessmentService {
     private final FarmMemberRepository farmMemberRepository;
     /** Thành phần kiểm tra quyền truy cập Farm/Block theo vai trò người dùng. */
     private final FarmAccessGuard accessGuard;
+    /** Repository tra cứu thông tin trang trại khi thao tác trực tiếp trên WaterSource. */
+    private final FarmRepository farmRepository;
 
     /**
-     * Khởi tạo WaterAssessmentServiceImpl qua Constructor Injection.
+     * Constructor rút gọn giữ tương thích với unit test hiện hữu.
      */
     public WaterAssessmentServiceImpl(WaterAssessmentRepository waterRepository,
                                      WaterSourceRepository waterSourceRepository,
                                      FarmMemberRepository farmMemberRepository,
                                      FarmAccessGuard accessGuard) {
+        this(waterRepository, waterSourceRepository, farmMemberRepository, accessGuard, null);
+    }
+
+    /**
+     * Khởi tạo WaterAssessmentServiceImpl qua Constructor Injection đầy đủ.
+     */
+    @Autowired
+    public WaterAssessmentServiceImpl(WaterAssessmentRepository waterRepository,
+                                     WaterSourceRepository waterSourceRepository,
+                                     FarmMemberRepository farmMemberRepository,
+                                     FarmAccessGuard accessGuard,
+                                     FarmRepository farmRepository) {
         this.waterRepository = waterRepository;
         this.waterSourceRepository = waterSourceRepository;
         this.farmMemberRepository = farmMemberRepository;
         this.accessGuard = accessGuard;
+        this.farmRepository = farmRepository;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<WaterSourceRespDTO> getFarmWaterSources(Integer currentUserId, Integer farmId) {
+        accessGuard.requireFarmAccess(currentUserId, farmId);
+        return waterSourceRepository.findByFarmIdOrderBySourceNameAsc(farmId).stream()
+                .map(ws -> WaterSourceRespDTO.fromEntity(ws, waterRepository.countByWaterSourceId(ws.getId())))
+                .toList();
+    }
+
+    @Override
+    public WaterSourceRespDTO createWaterSource(Integer currentUserId, Integer farmId, WaterSourceReqDTO request) {
+        accessGuard.requireFarmAccess(currentUserId, farmId);
+        Farm farm = farmRepository != null
+                ? farmRepository.findById(farmId).orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy trang trại ID: " + farmId))
+                : null;
+        if (farm == null) {
+            throw new ResourceNotFoundException("Không tìm thấy trang trại ID: " + farmId);
+        }
+
+        String trimmedName = request.sourceName() != null ? request.sourceName().trim() : "";
+        if (trimmedName.isEmpty()) {
+            throw new BadRequestException("Tên nguồn nước không được để trống.");
+        }
+
+        List<WaterSource> existing = waterSourceRepository.findByFarmIdOrderBySourceNameAsc(farmId);
+        boolean duplicated = existing.stream()
+                .anyMatch(ws -> ws.getSourceName() != null && ws.getSourceName().trim().equalsIgnoreCase(trimmedName));
+        if (duplicated) {
+            throw new BadRequestException("Nguồn nước '" + trimmedName + "' đã tồn tại trong trang trại.");
+        }
+
+        String sourceType = request.sourceType() != null && !request.sourceType().isBlank()
+                ? request.sourceType().trim() : "Nước ngầm";
+        String desc = request.description() != null && !request.description().isBlank()
+                ? request.description().trim() : null;
+        String img = request.imageUrl() != null && !request.imageUrl().isBlank()
+                ? request.imageUrl().trim() : null;
+
+        WaterSource saved = waterSourceRepository.save(new WaterSource(farm, trimmedName, sourceType, desc, img));
+        return WaterSourceRespDTO.fromEntity(saved, 0L);
+    }
+
+    @Override
+    public WaterSourceRespDTO updateWaterSource(Integer currentUserId, Integer waterSourceId, WaterSourceReqDTO request) {
+        WaterSource entity = waterSourceRepository.findById(waterSourceId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy nguồn nước ID: " + waterSourceId));
+        Integer farmId = entity.getFarm().getId();
+        accessGuard.requireFarmAccess(currentUserId, farmId);
+
+        String trimmedName = request.sourceName() != null ? request.sourceName().trim() : "";
+        if (trimmedName.isEmpty()) {
+            throw new BadRequestException("Tên nguồn nước không được để trống.");
+        }
+
+        List<WaterSource> existing = waterSourceRepository.findByFarmIdOrderBySourceNameAsc(farmId);
+        boolean duplicated = existing.stream()
+                .anyMatch(ws -> !ws.getId().equals(waterSourceId)
+                        && ws.getSourceName() != null
+                        && ws.getSourceName().trim().equalsIgnoreCase(trimmedName));
+        if (duplicated) {
+            throw new BadRequestException("Nguồn nước '" + trimmedName + "' đã tồn tại trong trang trại.");
+        }
+
+        entity.setSourceName(trimmedName);
+        if (request.sourceType() != null) {
+            entity.setSourceType(request.sourceType().trim());
+        }
+        if (request.description() != null) {
+            entity.setDescription(request.description().trim());
+        }
+        if (request.imageUrl() != null) {
+            entity.setImageUrl(request.imageUrl().trim());
+        }
+
+        WaterSource saved = waterSourceRepository.save(entity);
+        return WaterSourceRespDTO.fromEntity(saved, waterRepository.countByWaterSourceId(saved.getId()));
+    }
+
+    @Override
+    public void deleteWaterSource(Integer currentUserId, Integer waterSourceId) {
+        WaterSource entity = waterSourceRepository.findById(waterSourceId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy nguồn nước ID: " + waterSourceId));
+        accessGuard.requireFarmOwner(currentUserId, entity.getFarm().getId());
+
+        long linkedCount = waterRepository.countByWaterSourceId(waterSourceId);
+        if (linkedCount > 0) {
+            throw new BadRequestException("Không thể xóa nguồn nước đang có " + linkedCount + " phiếu đánh giá gắn liền.");
+        }
+        waterSourceRepository.delete(entity);
     }
 
     /**
@@ -68,26 +178,14 @@ public class WaterAssessmentServiceImpl implements WaterAssessmentService {
             throw new BadRequestException("Độ pH nước phải nằm trong khoảng từ 0.0 đến 14.0.");
         }
 
-        // Bước 3: Xác định nguồn nước (WaterSource) gắn với bản ghi đánh giá theo cơ chế 3 tầng fallback
-        WaterSource waterSource = null;
-        if (request.waterSourceId() != null) {
-            // Tầng 1: Ưu tiên dùng nguồn nước theo ID client chỉ định
-            waterSource = waterSourceRepository.findById(request.waterSourceId()).orElse(null);
-        }
-        if (waterSource == null) {
-            List<WaterSource> farmSources = waterSourceRepository.findByFarmIdOrderBySourceNameAsc(farm.getId());
-            if (!farmSources.isEmpty()) {
-                // Tầng 2: Nếu không truyền hoặc không tìm thấy ID -> dùng nguồn nước đầu tiên hiện có của trang trại
-                waterSource = farmSources.get(0);
-            } else {
-                // Tầng 3: Nếu trang trại chưa khai báo nguồn nước nào -> tự động tạo mới nguồn nước mặc định
-                String sourceName = request.waterSourceName() != null && !request.waterSourceName().isBlank()
-                        ? request.waterSourceName().trim() : "Nguồn nước chính trang trại";
-                String sourceType = request.waterSourceType() != null && !request.waterSourceType().isBlank()
-                        ? request.waterSourceType().trim() : "Giếng khoan & Hồ lắng";
-                waterSource = waterSourceRepository.save(new WaterSource(farm, sourceName, sourceType, "Nguồn nước cấp hệ thống tưới", null));
-            }
-        }
+        // Bước 3: Xác định nguồn nước (WaterSource) theo tên nhập vào, ID chỉ định hoặc fallback mặc định của trang trại
+        WaterSource waterSource = resolveOrCreateWaterSource(
+                farm,
+                request.waterSourceId(),
+                request.waterSourceName(),
+                request.waterSourceType(),
+                true
+        );
 
         // Bước 4: Tìm hồ sơ thành viên đang hoạt động làm người đánh giá (có thể null nếu thao tác bởi System Admin)
         FarmMember assessor = farmMemberRepository.findByFarmIdAndUserIdAndStatus(farm.getId(), currentUserId, "active")
@@ -194,14 +292,82 @@ public class WaterAssessmentServiceImpl implements WaterAssessmentService {
         if (request.assessedAt() != null) {
             entity.setAssessedAt(request.assessedAt());
         }
-        // Cập nhật lại nguồn nước liên kết nếu waterSourceId được truyền lên và tồn tại trong DB
-        if (request.waterSourceId() != null) {
-            waterSourceRepository.findById(request.waterSourceId()).ifPresent(entity::setWaterSource);
+        // Cập nhật lại nguồn nước liên kết theo tên mới (ưu tiên nếu có nhập) hoặc theo waterSourceId
+        Farm farm = entity.getBlock() != null && entity.getBlock().getZone() != null
+                ? entity.getBlock().getZone().getFarm()
+                : (entity.getWaterSource() != null ? entity.getWaterSource().getFarm() : null);
+        if (farm != null && ((request.waterSourceName() != null && !request.waterSourceName().isBlank()) || request.waterSourceId() != null)) {
+            WaterSource resolvedSource = resolveOrCreateWaterSource(
+                    farm,
+                    request.waterSourceId(),
+                    request.waterSourceName(),
+                    request.waterSourceType(),
+                    false
+            );
+            if (resolvedSource != null) {
+                entity.setWaterSource(resolvedSource);
+            }
         }
 
         // Bước 3: Lưu bản ghi đã cập nhật và trả về DTO
         WaterAssessment saved = waterRepository.save(entity);
         return WaterAssessmentRespDTO.fromEntity(saved);
+    }
+
+    /**
+     * Xác định hoặc tự động tạo mới nguồn nước (WaterSource) trong phạm vi trang trại.
+     * Ưu tiên khớp/tạo mới theo {@code waterSourceName} khi người dùng nhập tên nguồn nước,
+     * tránh ghi đè bằng nguồn nước đầu tiên có sẵn của trang trại.
+     */
+    private WaterSource resolveOrCreateWaterSource(
+            Farm farm,
+            Integer waterSourceId,
+            String waterSourceName,
+            String waterSourceType,
+            boolean fallbackToDefault
+    ) {
+        String trimmedName = (waterSourceName != null && !waterSourceName.isBlank()) ? waterSourceName.trim() : null;
+        String trimmedType = (waterSourceType != null && !waterSourceType.isBlank()) ? waterSourceType.trim() : null;
+
+        // 1. Nếu client gửi tên nguồn nước -> tìm trùng tên trong farm, chưa có thì tạo mới
+        if (trimmedName != null) {
+            List<WaterSource> farmSources = waterSourceRepository.findByFarmIdOrderBySourceNameAsc(farm.getId());
+            for (WaterSource existing : farmSources) {
+                if (existing.getSourceName() != null && existing.getSourceName().trim().equalsIgnoreCase(trimmedName)) {
+                    if (trimmedType != null && (existing.getSourceType() == null || existing.getSourceType().isBlank())) {
+                        existing.setSourceType(trimmedType);
+                        return waterSourceRepository.save(existing);
+                    }
+                    return existing;
+                }
+            }
+            String effectiveType = trimmedType != null ? trimmedType : "Giếng khoan & Hồ lắng";
+            return waterSourceRepository.save(
+                    new WaterSource(farm, trimmedName, effectiveType, "Nguồn nước cấp hệ thống tưới", null)
+            );
+        }
+
+        // 2. Nếu không gửi tên nhưng có waterSourceId -> tìm theo ID
+        if (waterSourceId != null) {
+            WaterSource byId = waterSourceRepository.findById(waterSourceId).orElse(null);
+            if (byId != null) {
+                return byId;
+            }
+        }
+
+        if (!fallbackToDefault) {
+            return null;
+        }
+
+        // 3. Fallback mặc định khi tạo mới mà không truyền cả tên lẫn ID
+        List<WaterSource> farmSources = waterSourceRepository.findByFarmIdOrderBySourceNameAsc(farm.getId());
+        if (!farmSources.isEmpty()) {
+            return farmSources.get(0);
+        }
+        String effectiveType = trimmedType != null ? trimmedType : "Giếng khoan & Hồ lắng";
+        return waterSourceRepository.save(
+                new WaterSource(farm, "Nguồn nước chính trang trại", effectiveType, "Nguồn nước cấp hệ thống tưới", null)
+        );
     }
 
     /**

@@ -98,7 +98,7 @@ CREATE TABLE [FarmRegistration] (
 );
 CREATE UNIQUE INDEX uq_farm_reg_resulting_farm
     ON [FarmRegistration](resulting_farm_id)
-    WHERE resulting_farm_id IS NOT NULL;
+    WHERE resulting_farm_id IS NOT NULL AND registration_status = 'pending';
 
 CREATE TABLE [FarmMember] (
     farm_member_id INT IDENTITY(1,1) PRIMARY KEY,

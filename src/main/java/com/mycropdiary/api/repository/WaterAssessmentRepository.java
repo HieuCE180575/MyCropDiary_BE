@@ -15,5 +15,7 @@ public interface WaterAssessmentRepository extends JpaRepository<WaterAssessment
 
     @Query("SELECT wa FROM WaterAssessment wa WHERE wa.waterSource.farm.id = :farmId ORDER BY wa.assessedAt DESC")
     List<WaterAssessment> findByFarmIdOrderByAssessedAtDesc(@Param("farmId") Integer farmId);
+
+    long countByWaterSourceId(Integer waterSourceId);
 }
 
