@@ -361,8 +361,8 @@ public class FE14_InventoryAutoSyncUnitTest {
     }
 
     @Test
-    @DisplayName("FE14_SYNC_UTC10 [Boundary] - Sử dụng vật tư vượt tổng tồn tất cả kho -> Lưu nhật ký & sàn tồn kho về 0 (không chặn lỗi)")
-    void UTC10_createMaterialUsage_exceedingTotalStock_floorsAtZero() {
+    @DisplayName("FE14_SYNC_UTC10 [Boundary] - Sử dụng vật tư vượt tổng tồn tất cả kho (100 kg > 30 kg) -> Chặn giao dịch bằng BadRequestException, giữ nguyên tồn kho")
+    void UTC10_createMaterialUsage_exceedingTotalStock_throwsBadRequest() {
         Inventory inv = new Inventory(warehouseA, fertilizerMat, new BigDecimal("30.000"), BigDecimal.ZERO);
         CreateMaterialUsageReqDTO req = new CreateMaterialUsageReqDTO(
                 40, 50, null, LocalDateTime.now().minusMinutes(5),
@@ -378,11 +378,11 @@ public class FE14_InventoryAutoSyncUnitTest {
         });
         when(inventoryRepository.findByFarmId(10)).thenReturn(List.of(inv));
 
-        MaterialUsageRespDTO resp = materialUsageService.createMaterialUsage(100, req);
-
-        assertNotNull(resp);
-        assertEquals(0, BigDecimal.ZERO.compareTo(inv.getQuantityOnHand()));
-        verify(inventoryRepository).save(inv);
+        BadRequestException ex = assertThrows(BadRequestException.class,
+                () -> materialUsageService.createMaterialUsage(100, req));
+        assertTrue(ex.getMessage().contains("Tồn kho không đủ"));
+        assertEquals(0, new BigDecimal("30.000").compareTo(inv.getQuantityOnHand()));
+        verify(inventoryRepository, never()).save(inv);
     }
 
     @Test
@@ -438,13 +438,13 @@ public class FE14_InventoryAutoSyncUnitTest {
     }
 
     @Test
-    @DisplayName("FE14_SYNC_UTC13 [Boundary] - Xóa nhật ký sử dụng vượt tồn kho (30 -> dùng 100 -> 0 -> xóa) chỉ hoàn đúng lượng thực trừ 30 kg, không phình thành 100 kg (DF-028)")
-    void UTC13_deleteMaterialUsage_afterOverStockUsage_restoresExactActualDeductedQuantity() {
+    @DisplayName("FE14_SYNC_UTC13 [Boundary] - Xóa nhật ký sử dụng hết tồn kho hợp lệ (30 -> dùng 30 -> 0 -> xóa) hoàn đúng 30 kg về kho nguồn (DF-028)")
+    void UTC13_deleteMaterialUsage_afterFullStockUsage_restoresExactActualDeductedQuantity() {
         Inventory invA = new Inventory(warehouseA, fertilizerMat, new BigDecimal("30.000"), BigDecimal.ZERO);
         invA.setId(501);
         CreateMaterialUsageReqDTO req = new CreateMaterialUsageReqDTO(
                 40, 50, null, LocalDateTime.now().minusMinutes(5),
-                new BigDecimal("100.000"), "kg", "2kg/luống", "Bón lót", 0, "Vượt tồn kho DF-028"
+                new BigDecimal("30.000"), "kg", "2kg/luống", "Bón lót", 0, "Dùng hết tồn kho hợp lệ"
         );
         final MaterialUsage[] savedHolder = new MaterialUsage[1];
         when(farmingActivityRepository.findById(40)).thenReturn(Optional.of(activity));
@@ -460,12 +460,12 @@ public class FE14_InventoryAutoSyncUnitTest {
 
         MaterialUsageRespDTO created = materialUsageService.createMaterialUsage(100, req);
 
-        // Nhật ký giữ nguyên 100 kg, tồn kho sàn về 0 kg (lượng thực trừ = 30 kg)
+        // Nhật ký 30 kg khớp tồn kho đã trừ 30 kg về 0 kg
         assertNotNull(created);
-        assertEquals(0, new BigDecimal("100.000").compareTo(created.quantity()));
+        assertEquals(0, new BigDecimal("30.000").compareTo(created.quantity()));
         assertEquals(0, BigDecimal.ZERO.compareTo(invA.getQuantityOnHand()));
 
-        // Xóa nhật ký -> chỉ hoàn đúng 30 kg đã thực trừ về Kho A (30 -> 0 -> 30 kg, không phình thành 100 kg)
+        // Xóa nhật ký -> hoàn đúng 30 kg về Kho A (30 -> 0 -> 30 kg)
         when(materialUsageRepository.findById(706)).thenReturn(Optional.of(savedHolder[0]));
         materialUsageService.deleteMaterialUsage(100, 706);
 

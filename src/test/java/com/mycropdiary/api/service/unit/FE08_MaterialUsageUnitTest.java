@@ -225,7 +225,7 @@ public class FE08_MaterialUsageUnitTest {
         liquidMaterial.setIsActive(true);
 
         CreateMaterialUsageReqDTO req = new CreateMaterialUsageReqDTO(
-                activityId, 11, null, LocalDateTime.now(), new BigDecimal("500"), "ml", "10ml/bình", "Phun lá", null, "Quy đổi đơn vị"
+                activityId, 11, null, LocalDateTime.now(), new BigDecimal("500"), "ml", "10ml/bình", "Phun lá", 7, "Quy đổi đơn vị"
         );
 
         when(farmingActivityRepository.findById(activityId)).thenReturn(Optional.of(activity));
@@ -280,5 +280,79 @@ public class FE08_MaterialUsageUnitTest {
         when(farmMemberRepository.findByFarmIdAndUserIdAndStatus(farm.getId(), staffUserId, "active")).thenReturn(Optional.of(staffMember));
 
         assertThrows(BadRequestException.class, () -> materialUsageService.createMaterialUsage(staffUserId, req));
+    }
+
+    @Test
+    @DisplayName("FE08_MAT_UTC11 [Abnormal] - Thuốc BVTV thiếu thời gian cách ly (PHI null) -> Bị chặn theo BR-11")
+    void UTC11_recordPesticideUsage_missingPhi_shouldThrowBadRequest() {
+        Material pesticide = new Material();
+        pesticide.setId(12);
+        pesticide.setFarm(farm);
+        pesticide.setMaterialType("Thuốc BVTV");
+        pesticide.setMaterialName("Thuốc trừ sâu A");
+        pesticide.setUnit("L");
+        pesticide.setIsActive(true);
+
+        CreateMaterialUsageReqDTO req = new CreateMaterialUsageReqDTO(
+                activityId, 12, null, LocalDateTime.now(), new BigDecimal("1.0"), "L", "20ml/bình", "Phun lá", null, "Phun phòng"
+        );
+        when(farmingActivityRepository.findById(activityId)).thenReturn(Optional.of(activity));
+        when(farmMemberRepository.findByFarmIdAndUserIdAndStatus(farmId, staffUserId, "active")).thenReturn(Optional.of(staffMember));
+        when(materialRepository.findById(12)).thenReturn(Optional.of(pesticide));
+
+        BadRequestException ex = assertThrows(BadRequestException.class,
+                () -> materialUsageService.createMaterialUsage(staffUserId, req));
+        assertTrue(ex.getMessage().contains("BR-11"));
+    }
+
+    @Test
+    @DisplayName("FE08_MAT_UTC12 [Abnormal] - Thuốc BVTV khai báo PHI = 0 nhưng thiếu lý do trong ghi chú -> Bị chặn theo BR-11")
+    void UTC12_recordPesticideUsage_zeroPhiWithoutReason_shouldThrowBadRequest() {
+        Material pesticide = new Material();
+        pesticide.setId(13);
+        pesticide.setFarm(farm);
+        pesticide.setMaterialType("pesticide");
+        pesticide.setMaterialName("Chế phẩm sinh học B");
+        pesticide.setUnit("L");
+        pesticide.setIsActive(true);
+
+        CreateMaterialUsageReqDTO req = new CreateMaterialUsageReqDTO(
+                activityId, 13, null, LocalDateTime.now(), new BigDecimal("0.5"), "L", "10ml/bình", "Phun lá", 0, "   "
+        );
+        when(farmingActivityRepository.findById(activityId)).thenReturn(Optional.of(activity));
+        when(farmMemberRepository.findByFarmIdAndUserIdAndStatus(farmId, staffUserId, "active")).thenReturn(Optional.of(staffMember));
+        when(materialRepository.findById(13)).thenReturn(Optional.of(pesticide));
+
+        BadRequestException ex = assertThrows(BadRequestException.class,
+                () -> materialUsageService.createMaterialUsage(staffUserId, req));
+        assertTrue(ex.getMessage().contains("BR-11"));
+    }
+
+    @Test
+    @DisplayName("FE08_MAT_UTC13 [Normal] - Thuốc BVTV sinh học PHI = 0 kèm lý do hợp lệ trong ghi chú -> Cho phép lưu theo BR-11")
+    void UTC13_recordPesticideUsage_zeroPhiWithValidReason_shouldSucceed() {
+        Material bioPesticide = new Material();
+        bioPesticide.setId(14);
+        bioPesticide.setFarm(farm);
+        bioPesticide.setMaterialType("Thuốc BVTV sinh học");
+        bioPesticide.setMaterialName("Neem Chito");
+        bioPesticide.setUnit("L");
+        bioPesticide.setIsActive(true);
+
+        CreateMaterialUsageReqDTO req = new CreateMaterialUsageReqDTO(
+                activityId, 14, null, LocalDateTime.now(), new BigDecimal("0.5"), "L", "10ml/bình", "Phun lá", 0, "Chế phẩm sinh học không áp dụng thời gian cách ly"
+        );
+        when(farmingActivityRepository.findById(activityId)).thenReturn(Optional.of(activity));
+        when(farmMemberRepository.findByFarmIdAndUserIdAndStatus(farmId, staffUserId, "active")).thenReturn(Optional.of(staffMember));
+        when(materialRepository.findById(14)).thenReturn(Optional.of(bioPesticide));
+        when(materialUsageRepository.save(any(MaterialUsage.class))).thenAnswer(i -> {
+            MaterialUsage u = i.getArgument(0);
+            u.setId(2014);
+            return u;
+        });
+
+        MaterialUsageRespDTO resp = materialUsageService.createMaterialUsage(staffUserId, req);
+        assertNotNull(resp);
+        assertEquals(0, resp.safetyIntervalDays());
     }
 }

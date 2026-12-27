@@ -386,4 +386,37 @@ class HarvestRecordServiceTest {
         assertThrows(ResourceNotFoundException.class,
                 () -> harvestRecordService.getHarvestRecordById(ownerUserId, unknownId));
     }
+
+    @Test
+    @DisplayName("Tạo HarvestRecord thất bại khi bản ghi thuốc BVTV trước đó thiếu thời gian cách ly (PHI null - BR-11)")
+    void createHarvestRecord_PesticideMissingPhi_ThrowsBadRequest() {
+        com.mycropdiary.api.repository.cultivation.MaterialUsageRepository mockUsageRepo =
+                org.mockito.Mockito.mock(com.mycropdiary.api.repository.cultivation.MaterialUsageRepository.class);
+        HarvestRecordServiceImpl serviceWithPhi = new HarvestRecordServiceImpl(
+                harvestRecordRepository, cropSeasonRepository, farmMemberRepository, null, null, mockUsageRepo);
+
+        com.mycropdiary.api.entity.cultivation.Material pesticide = new com.mycropdiary.api.entity.cultivation.Material();
+        pesticide.setId(99);
+        pesticide.setMaterialType("Thuốc BVTV");
+        pesticide.setMaterialName("Thuốc trừ sâu X");
+
+        com.mycropdiary.api.entity.cultivation.MaterialUsage missingPhiUsage = new com.mycropdiary.api.entity.cultivation.MaterialUsage();
+        missingPhiUsage.setId(501);
+        missingPhiUsage.setFarm(farm);
+        missingPhiUsage.setMaterial(pesticide);
+        missingPhiUsage.setUsedAt(LocalDateTime.now().minusDays(2).atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toInstant());
+        missingPhiUsage.setSafetyIntervalDays(null);
+
+        CreateHarvestRecordReqDTO req = new CreateHarvestRecordReqDTO(
+                activeSeasonId, "LOT-PHI-01", LocalDateTime.now(), new BigDecimal("50.000"), "kg", "Loại 1", "Kho A", null, "Thu hoạch thương phẩm"
+        );
+
+        when(cropSeasonRepository.findById(activeSeasonId)).thenReturn(Optional.of(activeSeason));
+        when(farmMemberRepository.findByFarmIdAndUserIdAndStatus(farmId, ownerUserId, "active")).thenReturn(Optional.of(ownerMember));
+        when(mockUsageRepo.findByFarmId(farmId)).thenReturn(java.util.List.of(missingPhiUsage));
+
+        BadRequestException ex = assertThrows(BadRequestException.class,
+                () -> serviceWithPhi.createHarvestRecord(ownerUserId, req));
+        assertTrue(ex.getMessage().contains("BR-11"));
+    }
 }

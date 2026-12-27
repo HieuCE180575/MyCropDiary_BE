@@ -368,7 +368,7 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
         }
         ZoneId vnZone = ZoneId.of("Asia/Ho_Chi_Minh");
         for (MaterialUsage usage : usages) {
-            if (usage.getSafetyIntervalDays() == null || usage.getSafetyIntervalDays() <= 0 || usage.getUsedAt() == null) {
+            if (usage.getUsedAt() == null) {
                 continue;
             }
             // Nếu lần dùng vật tư gắn với mùa vụ khác thì bỏ qua
@@ -383,15 +383,56 @@ public class HarvestRecordServiceImpl implements HarvestRecordService {
                 continue;
             }
             LocalDate usedDate = usage.getUsedAt().atZone(vnZone).toLocalDate();
+            String materialName = usage.getMaterial() != null ? usage.getMaterial().getMaterialName() : "vật tư BVTV";
+
+            // BR-11: Không được bỏ qua bản ghi thuốc BVTV bị thiếu PHI (null) hoặc PHI = 0 nhưng thiếu lý do hợp lệ
+            if (isPesticideMaterial(usage.getMaterial()) && !harvestDate.isBefore(usedDate)) {
+                if (usage.getSafetyIntervalDays() == null) {
+                    throw new BadRequestException(
+                            "Không thể xác minh thời gian cách ly thuốc (PHI - BR-11): '" + materialName
+                                    + "' sử dụng ngày " + usedDate
+                                    + " chưa khai báo thời gian cách ly (PHI). Vui lòng bổ sung PHI trước khi ghi nhận thu hoạch.");
+                }
+                if (usage.getSafetyIntervalDays() == 0 && (usage.getNotes() == null || usage.getNotes().trim().isEmpty())) {
+                    throw new BadRequestException(
+                            "Không thể xác minh thời gian cách ly thuốc (PHI - BR-11): '" + materialName
+                                    + "' sử dụng ngày " + usedDate
+                                    + " khai báo PHI = 0 ngày nhưng thiếu lý do hợp lệ trong ghi chú.");
+                }
+            }
+
+            if (usage.getSafetyIntervalDays() == null || usage.getSafetyIntervalDays() <= 0) {
+                continue;
+            }
             LocalDate earliestSafeDate = usedDate.plusDays(usage.getSafetyIntervalDays());
             if (!harvestDate.isBefore(usedDate) && harvestDate.isBefore(earliestSafeDate)) {
-                String materialName = usage.getMaterial() != null ? usage.getMaterial().getMaterialName() : "vật tư BVTV";
                 throw new BadRequestException(
                         "Vi phạm thời gian cách ly thuốc (PHI - BR-91): '" + materialName + "' sử dụng ngày "
                                 + usedDate + " yêu cầu cách ly " + usage.getSafetyIntervalDays()
                                 + " ngày. Ngày thu hoạch an toàn sớm nhất là " + earliestSafeDate + ".");
             }
         }
+    }
+
+    /**
+     * Kiểm tra vật tư có thuộc nhóm thuốc bảo vệ thực vật (BVTV) cần đối soát bắt buộc theo BR-11 hay không.
+     */
+    private boolean isPesticideMaterial(com.mycropdiary.api.entity.cultivation.Material material) {
+        if (material == null || material.getMaterialType() == null) {
+            return false;
+        }
+        String type = material.getMaterialType().trim().toLowerCase();
+        return type.contains("pesticide")
+                || type.contains("bvtv")
+                || type.contains("bảo vệ thực vật")
+                || type.contains("trừ sâu")
+                || type.contains("trừ bệnh")
+                || type.contains("trừ nấm")
+                || type.contains("diệt cỏ")
+                || type.contains("herbicide")
+                || type.contains("fungicide")
+                || type.contains("insecticide")
+                || type.contains("plant_protection");
     }
 
     /**

@@ -190,10 +190,8 @@ public class MaterialUsageServiceImpl implements MaterialUsageService {
         }
         BigDecimal convertedQuantity = convertToMaterialUnit(request.quantity(), trimmedReqUnit, material.getUnit());
 
-        // 9. Kiểm tra thời gian cách ly thuốc BVTV (PHI >= 0), diện tích áp dụng (> 0) và số cây áp dụng (> 0)
-        if (request.safetyIntervalDays() != null && request.safetyIntervalDays() < 0) {
-            throw new BadRequestException("Thời gian cách ly phải >= 0.");
-        }
+        // 9. Kiểm tra thời gian cách ly thuốc BVTV (BR-11), diện tích áp dụng (> 0) và số cây áp dụng (> 0)
+        validatePesticidePhi(material, request.safetyIntervalDays(), request.notes());
         if (request.appliedArea() != null && request.appliedArea().compareTo(BigDecimal.ZERO) <= 0) {
             throw new BadRequestException("Diện tích áp dụng phải lớn hơn 0.");
         }
@@ -326,11 +324,13 @@ public class MaterialUsageServiceImpl implements MaterialUsageService {
             usage.setUsedAt(request.usedAt());
         }
 
-        // 7. Kiểm tra thời gian cách ly PHI (safetyIntervalDays >= 0) và diện tích / số cây áp dụng (> 0)
+        // 7. Kiểm tra thời gian cách ly thuốc BVTV (BR-11) và diện tích / số cây áp dụng (> 0)
+        Integer effectiveSafetyIntervalDays = request.safetyIntervalDays() != null
+                ? request.safetyIntervalDays()
+                : usage.getSafetyIntervalDays();
+        String effectiveNotes = request.notes() != null ? request.notes() : usage.getNotes();
+        validatePesticidePhi(currentMaterial, effectiveSafetyIntervalDays, effectiveNotes);
         if (request.safetyIntervalDays() != null) {
-            if (request.safetyIntervalDays() < 0) {
-                throw new BadRequestException("Thời gian cách ly phải >= 0.");
-            }
             usage.setSafetyIntervalDays(request.safetyIntervalDays());
         }
         if (request.appliedArea() != null && request.appliedArea().compareTo(BigDecimal.ZERO) <= 0) {
@@ -583,6 +583,30 @@ public class MaterialUsageServiceImpl implements MaterialUsageService {
                     return qb.compareTo(qa);
                 })
                 .toList();
+
+        // Chặn giao dịch vượt tồn kho để đảm bảo số lượng ghi nhận sử dụng nhất quán tuyệt đối với tồn kho thực trừ
+        BigDecimal totalAvailable = candidates.stream()
+                .map(inv -> inv.getQuantityOnHand() != null ? inv.getQuantityOnHand() : BigDecimal.ZERO)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        if (totalAvailable.compareTo(amount) < 0) {
+            String materialName = candidates.stream()
+                    .map(inv -> inv.getMaterial() != null ? inv.getMaterial().getMaterialName() : null)
+                    .filter(name -> name != null && !name.isBlank())
+                    .findFirst()
+                    .orElse("ID=" + materialId);
+            String unitSuffix = candidates.stream()
+                    .map(inv -> inv.getMaterial() != null ? inv.getMaterial().getUnit() : null)
+                    .filter(u -> u != null && !u.isBlank())
+                    .findFirst()
+                    .map(u -> " " + u)
+                    .orElse("");
+            throw new BadRequestException(
+                    "Tồn kho không đủ cho vật tư '" + materialName + "': hiện còn "
+                            + totalAvailable.stripTrailingZeros().toPlainString() + unitSuffix
+                            + ", yêu cầu sử dụng " + amount.stripTrailingZeros().toPlainString() + unitSuffix
+                            + ". Vui lòng nhập thêm kho trước khi ghi nhận.");
+        }
+
         // Trừ dần lượng remaining qua từng kho; đảm bảo tồn kho không bao giờ giảm xuống dưới 0
         BigDecimal remaining = amount;
         List<DeductionAllocation> allocations = new ArrayList<>();
@@ -908,6 +932,48 @@ public class MaterialUsageServiceImpl implements MaterialUsageService {
         }
 
         return mapToResponse(usage);
+    }
+
+    /**
+     * Xác thực thời gian cách ly thuốc bảo vệ thực vật (PHI) theo BR-11.
+     * - Mọi vật tư có khai báo PHI đều phải có {@code safetyIntervalDays >= 0}.
+     * - Với thuốc BVTV ({@link #isPesticideMaterial(Material)}): bắt buộc phải có {@code safetyIntervalDays != null};
+     *   trường hợp {@code safetyIntervalDays == 0} (không áp dụng PHI theo quy định, ví dụ chế phẩm sinh học)
+     *   chỉ được chấp nhận khi có ghi rõ lý do hợp lệ trong phần {@code notes}.
+     */
+    private void validatePesticidePhi(Material material, Integer safetyIntervalDays, String notes) {
+        if (safetyIntervalDays != null && safetyIntervalDays < 0) {
+            throw new BadRequestException("Thời gian cách ly phải >= 0.");
+        }
+        if (isPesticideMaterial(material)) {
+            if (safetyIntervalDays == null) {
+                throw new BadRequestException("Thuốc bảo vệ thực vật bắt buộc phải khai báo thời gian cách ly (PHI - BR-11).");
+            }
+            if (safetyIntervalDays == 0 && (notes == null || notes.trim().isEmpty())) {
+                throw new BadRequestException("Khi thời gian cách ly thuốc BVTV bằng 0 ngày (không áp dụng PHI), bắt buộc phải ghi rõ lý do hợp lệ trong ghi chú (BR-11).");
+            }
+        }
+    }
+
+    /**
+     * Kiểm tra vật tư có thuộc nhóm thuốc bảo vệ thực vật (BVTV) cần áp dụng quy tắc PHI (BR-11) hay không.
+     */
+    private boolean isPesticideMaterial(Material material) {
+        if (material == null || material.getMaterialType() == null) {
+            return false;
+        }
+        String type = material.getMaterialType().trim().toLowerCase();
+        return type.contains("pesticide")
+                || type.contains("bvtv")
+                || type.contains("bảo vệ thực vật")
+                || type.contains("trừ sâu")
+                || type.contains("trừ bệnh")
+                || type.contains("trừ nấm")
+                || type.contains("diệt cỏ")
+                || type.contains("herbicide")
+                || type.contains("fungicide")
+                || type.contains("insecticide")
+                || type.contains("plant_protection");
     }
 
     /**
